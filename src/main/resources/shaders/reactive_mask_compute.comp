@@ -1,0 +1,80 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0, rgba16f) uniform readonly image2D colorImage;
+layout(binding = 1, r32f) uniform readonly image2D depthImage;
+layout(binding = 2, rg16f) uniform readonly image2D motionImage;
+layout(binding = 3, r8) uniform writeonly image2D reactiveMask;
+
+layout(std140, binding = 4) uniform Parameters {
+    float alphaThreshold;
+    float depthThreshold;
+    float motionThreshold;
+    float padding;
+} params;
+
+layout(push_constant) uniform PushConstants {
+    ivec2 imageSize;
+} push;
+
+float detectTransparency(ivec2 coord) {
+    vec4 color = imageLoad(colorImage, coord);
+    float alphaFactor = 1.0 - color.a;
+    if (color.a < params.alphaThreshold) {
+        return alphaFactor;
+    }
+    return 0.0;
+}
+
+float detectDepthEdge(ivec2 coord) {
+    float centerDepth = imageLoad(depthImage, coord).r;
+    float depthDiff = 0.0;
+    
+    if (coord.x > 0) {
+        float left = imageLoad(depthImage, coord - ivec2(1, 0)).r;
+        depthDiff = max(depthDiff, abs(centerDepth - left));
+    }
+    if (coord.x < push.imageSize.x - 1) {
+        float right = imageLoad(depthImage, coord + ivec2(1, 0)).r;
+        depthDiff = max(depthDiff, abs(centerDepth - right));
+    }
+    if (coord.y > 0) {
+        float top = imageLoad(depthImage, coord - ivec2(0, 1)).r;
+        depthDiff = max(depthDiff, abs(centerDepth - top));
+    }
+    if (coord.y < push.imageSize.y - 1) {
+        float bottom = imageLoad(depthImage, coord + ivec2(0, 1)).r;
+        depthDiff = max(depthDiff, abs(centerDepth - bottom));
+    }
+    
+    if (depthDiff > params.depthThreshold) {
+        return 0.5;
+    }
+    return 0.0;
+}
+
+float detectHighMotion(ivec2 coord) {
+    vec2 motion = imageLoad(motionImage, coord).xy;
+    float motionLength = length(motion);
+    if (motionLength > params.motionThreshold) {
+        return 0.3;
+    }
+    return 0.0;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    
+    if (coord.x >= push.imageSize.x || coord.y >= push.imageSize.y) {
+        return;
+    }
+    
+    float transparencyFactor = detectTransparency(coord);
+    float depthEdgeFactor = detectDepthEdge(coord);
+    float motionFactor = detectHighMotion(coord);
+    
+    float maskValue = max(transparencyFactor, max(depthEdgeFactor, motionFactor));
+    
+    imageStore(reactiveMask, coord, vec4(maskValue, 0.0, 0.0, 1.0));
+}

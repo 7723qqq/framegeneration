@@ -1,0 +1,46 @@
+{
+  "schema_version": "phase2.1-sidecar-v1",
+  "fields": [
+    "provenance",
+    "lifecycle",
+    "dedupe_key",
+    "conflict_group",
+    "quality_score",
+    "evidence_level",
+    "promotion_state",
+    "last_confirmed_at",
+    "hotness_score",
+    "recall_source_type",
+    "valid_from",
+    "valid_until",
+    "superseded_by",
+    "supersession_chain"
+  ],
+  "updated_at": "2026-05-19T18:20:59",
+  "records": {
+    "1": {
+      "record_path": "/home/luozihao/桌面/framegeneration/state/wangchuan/memory_schema/memory_1.json",
+      "dedupe_key": "用户偏好简洁回复",
+      "lifecycle": "active",
+      "promotion_state": "accepted",
+      "recall_source_type": "scar",
+      "updated_at": "2026-05-19T18:08:17"
+    },
+    "2": {
+      "record_path": "/home/luozihao/桌面/framegeneration/state/wangchuan/memory_schema/memory_2.json",
+      "dedupe_key": "fsr3使用vulkansdk进行渲染",
+      "lifecycle": "active",
+      "promotion_state": "accepted",
+      "recall_source_type": "scar",
+      "updated_at": "2026-05-19T18:12:58"
+    },
+    "3": {
+      "record_path": "/home/luozihao/桌面/framegeneration/state/wangchuan/memory_schema/memory_3.json",
+      "dedupe_key": "framegeneration项目使用fsr3进行图像放大",
+      "lifecycle": "active",
+      "promotion_state": "accepted",
+      "recall_source_type": "scar",
+      "updated_at": "2026-05-19T18:20:59"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.framegeneration.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "framegeneration.refmap.json",
+  "mixins": [
+  ],
+  "client": [
+    "MixinBlockRenderer",
+    "MixinModelBlockRenderer",
+    "MixinParticleEngine",
+    "MixinMotionVectorGeneration",
+    "MixinCamera",
+    "MixinLevelRenderer",
+    "MixinUISeparation",
+    "MixinGameRenderer",
+    "MixinMinecraftAccessor",
+    "MixinWindowAccessor",
+    "MixinEntityRenderer",
+    "MixinGuiGraphics",
+    "MixinOfficialFSRIntegration",
+    "GameRendererAccessor"
+  ],
+  "server": [
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "conformVisibility": true
+  },
+  "setSourceFile": true
+}

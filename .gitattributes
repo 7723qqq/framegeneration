@@ -1,0 +1,31 @@
+# FrameGeneration Project - Git Attributes
+# Normalize all text files to LF on checkout
+* text=auto
+
+# Windows batch/PowerShell scripts - keep CRLF for Windows compatibility
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# AMD FidelityFX SDK - third-party vendor, preserve original format
+src/main/cpp/fidelityfx-official/** -text
+
+# Markdown and documentation
+*.md text diff=markdown
+
+# Java source
+*.java text
+
+# C++ source
+*.cpp text
+*.h text
+*.hpp text
+
+# JSON/XML/YAML config
+*.json text
+*.xml text
+*.yml text
+*.yaml text
+
+# Gradle build files
+*.gradle text
+*.properties text

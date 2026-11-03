@@ -1,0 +1,51 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="framegeneration"
+version="1.2.1"
+displayName="Frame Generation Mod"
+displayURL="https://github.com/framegeneration/mod"
+logoFile="icon.png"
+credits="AMD FSR3 Team"
+authors="Frame Generation Team"
+description='''
+FSR upscaling and frame generation mod for Minecraft 1.20.1.
+Uses AMD FidelityFX Super Resolution (FSR 1/2/3/4) plus AFMF for
+spatial, temporal, ML-based upscaling and frame generation.
+
+Features:
+- FSR 1/2/3/4 Upscaling (Performance/Balanced/Quality/Ultra Quality / NativeAA)
+- FSR3 & AFMF Frame Generation (experimental)
+- FSR4 ML-based upscaling (AMD Radeon RX 9000 series)
+- Motion Vector generation
+- Depth buffer integration
+- Camera jitter system
+- Reactive mask for transparent objects
+- UI separation & compositing
+- Zero-copy GL-Vulkan interop
+
+Hotkeys:
+- F1: Performance preset (50% scale)
+- F2: Balanced preset (59% scale)
+- F3: Quality preset (67% scale)
+- F4: Ultra Quality preset (77% scale)
+- F5: Toggle Performance HUD
+- F6: Toggle FSR3
+- F7: Compare Mode (A/B native vs FSR)
+'''
+
+[[dependencies.framegeneration]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.framegeneration]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.21)"
+    ordering="NONE"
+    side="BOTH"

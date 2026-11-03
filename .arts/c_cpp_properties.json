@@ -1,0 +1,31 @@
+{
+    "configurations": [
+        {
+            "name": "Windows",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "${workspaceFolder}/src/main/cpp",
+                "${workspaceFolder}/src/main/cpp/include",
+                "${env:JAVA_HOME}/include",
+                "${env:JAVA_HOME}/include/win32",
+                "${env:VULKAN_SDK}/Include",
+                "${workspaceFolder}/external/FidelityFX-SDK-2.1.1/sdk/include",
+                "${workspaceFolder}/external/glm-1.0.1"
+            ],
+            "defines": [
+                "_DEBUG",
+                "UNICODE",
+                "_UNICODE",
+                "VK_USE_PLATFORM_WIN32_KHR",
+                "FFX_API",
+                "FFX_FSR3UPSCALER"
+            ],
+            "windowsSdkVersion": "10.0.26100.0",
+            "compilerPath": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.39.33519/bin/Hostx64/x64/cl.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-msvc-x64"
+        }
+    ],
+    "version": 4
+}

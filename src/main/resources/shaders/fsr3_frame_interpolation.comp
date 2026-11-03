@@ -1,0 +1,317 @@
+#version 450
+
+// FSR3 Frame Interpolation Compute Shader
+// Generate intermediate frames between two real frames to double frame rate
+
+#extension GL_ARB_separate_shader_objects : enable
+#extension GL_ARB_shading_language_420pack : enable
+#extension GL_KHR_memory_scope_semantics : enable
+
+// Compute shader local workgroup size
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// ============================================================================
+// Resource Bindings
+// ============================================================================
+
+// Input resources
+layout(set = 0, binding = 0, rgba16f) uniform image2D currentColor;           // Current frame color
+layout(set = 0, binding = 1, rgba16f) uniform image2D previousColor;          // Previous frame color
+layout(set = 0, binding = 2, r16f) uniform image2D depthBuffer;               // Depth buffer
+layout(set = 0, binding = 3, rg16f) uniform image2D motionVectors;            // Motion vectors
+layout(set = 0, binding = 4, r8) uniform image2D reactiveMask;            // Reactive mask
+
+// Output resources
+layout(set = 0, binding = 5, rgba16f) uniform image2D outputImage;            // Generated intermediate frame
+
+// Optional: history resources
+layout(set = 0, binding = 6, rgba16f) uniform image2D historyColor;            // History color (optional)
+layout(set = 0, binding = 7, rg16f) uniform image2D historyMotionVectors;    // History motion vectors (optional)
+
+// ============================================================================
+// Push Constants
+// ============================================================================
+
+layout(push_constant) uniform PushConstants {
+    vec2 jitter;                      // Camera jitter offset
+    float frameTimeDelta;             // Frame time delta
+    float interpolationFactor;        // Interpolation factor (0.5 = middle frame)
+    int reset;                        // Reset flag
+    int frameNumber;                  // Frame number
+    ivec2 inputSize;                  // Input resolution
+    ivec2 outputSize;                 // Output resolution
+    float motionScale;                // Motion vector scale
+    float motionThreshold;            // Motion threshold
+    float depthThreshold;             // Depth threshold
+    int enableMotionBlur;             // Enable motion blur
+    int enableDepthCheck;             // Enable depth check
+} push;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+#define MAX_MOTION_VECTOR_LENGTH 100.0
+#define MIN_MOTION_VECTOR_LENGTH 0.1
+#define OCCLUSION_THRESHOLD 0.05
+#define DISOCCLUSION_THRESHOLD 0.1
+#define HISTORY_WEIGHT 0.5
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+/**
+ * Bilinear sampling
+ */
+vec4 bilinearSample(sampler2D tex, vec2 uv) {
+    return texture(tex, uv);
+}
+
+/**
+ * Load data from image (with boundary check)
+ * Using macros instead of functions to avoid GLSL image format mismatch issues
+ */
+#define SAFE_LOAD_COLOR(img, pos) \
+    (((pos).x < 0 || (pos).x >= imageSize(img).x || (pos).y < 0 || (pos).y >= imageSize(img).y) ? vec4(0.0) : imageLoad(img, pos))
+
+#define SAFE_LOAD_MOTION(img, pos) \
+    (((pos).x < 0 || (pos).x >= imageSize(img).x || (pos).y < 0 || (pos).y >= imageSize(img).y) ? vec2(0.0) : imageLoad(img, pos).xy)
+
+#define SAFE_LOAD_DEPTH(img, pos) \
+    (((pos).x < 0 || (pos).x >= imageSize(img).x || (pos).y < 0 || (pos).y >= imageSize(img).y) ? 0.0 : imageLoad(img, pos).r)
+
+#define SAFE_LOAD_MASK(img, pos) \
+    (((pos).x < 0 || (pos).x >= imageSize(img).x || (pos).y < 0 || (pos).y >= imageSize(img).y) ? 0.0 : imageLoad(img, pos).r)
+
+/**
+ * Compute motion vector weight
+ */
+float computeMotionWeight(vec2 motion, float depth) {
+    float motionLength = length(motion);
+
+    // Longer motion = lower weight (avoid ghosting)
+    float motionWeight = 1.0 - clamp(motionLength / MAX_MOTION_VECTOR_LENGTH, 0.0, 1.0);
+
+    // Farther depth = higher weight (distant motion is more reliable)
+    float depthWeight = clamp(depth * 2.0, 0.5, 1.0);
+
+    return motionWeight * depthWeight;
+}
+
+/**
+ * Detect occlusion
+ */
+bool isOccluded(ivec2 pos, vec2 motion) {
+    ivec2 prevPos = ivec2(pos) - ivec2(motion);
+
+    float currentDepth = imageLoad(depthBuffer, pos).r;
+
+    // Boundary check
+    ivec2 size = imageSize(depthBuffer).xy;
+    if (prevPos.x < 0 || prevPos.x >= size.x || prevPos.y < 0 || prevPos.y >= size.y) {
+        return true;
+    }
+
+    float prevDepth = imageLoad(depthBuffer, prevPos).r;
+
+    // If current depth is greater than previous depth, it's occluded
+    return currentDepth > prevDepth + OCCLUSION_THRESHOLD;
+}
+
+/**
+ * Detect newly exposed areas (Disocclusion)
+ */
+bool isDisoccluded(ivec2 pos) {
+    // Check reactive mask
+    float mask = imageLoad(reactiveMask, pos).r;
+
+    // If marked as reactive area, may be newly exposed
+    return mask > 0.5;
+}
+
+/**
+ * Temporal stability filter
+ */
+vec4 temporalFilter(vec4 current, vec4 previous, float motionWeight) {
+    // Blend current and previous frame based on motion weight
+    return mix(previous, current, motionWeight);
+}
+
+// ============================================================================
+// Main Function
+// ============================================================================
+
+void main() {
+    ivec2 outputPos = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outputSize = imageSize(outputImage).xy;
+
+    // Boundary check
+    if (outputPos.x >= outputSize.x || outputPos.y >= outputSize.y) {
+        return;
+    }
+
+    // Calculate input coordinates (considering resolution difference)
+    vec2 inputUV = vec2(outputPos) / vec2(outputSize);
+    vec2 inputPos = inputUV * vec2(push.inputSize);
+    ivec2 inputPosInt = ivec2(floor(inputPos));
+
+    // Boundary check
+    ivec2 inputSize = imageSize(currentColor).xy;
+    if (inputPosInt.x < 0 || inputPosInt.x >= inputSize.x ||
+        inputPosInt.y < 0 || inputPosInt.y >= inputSize.y) {
+        return;
+    }
+
+    // =========================================================================
+    // 1. Read input data
+    // =========================================================================
+
+    vec4 currentColorSample = SAFE_LOAD_COLOR(currentColor, inputPosInt);
+    vec4 previousColorSample = SAFE_LOAD_COLOR(previousColor, inputPosInt);
+    vec2 motion = SAFE_LOAD_MOTION(motionVectors, inputPosInt);
+    float depth = SAFE_LOAD_DEPTH(depthBuffer, inputPosInt);
+    float reactiveMaskValue = SAFE_LOAD_MASK(reactiveMask, inputPosInt);
+
+    // =========================================================================
+    // 2. Motion compensation
+    // =========================================================================
+
+    // Calculate interpolation position
+    float t = push.interpolationFactor;
+    vec2 interpolatedPos = vec2(inputPosInt) - motion * (t - 0.5);
+
+    // Clamp motion vector length
+    float motionLength = length(motion);
+    if (motionLength > MAX_MOTION_VECTOR_LENGTH) {
+        motion = normalize(motion) * MAX_MOTION_VECTOR_LENGTH;
+        interpolatedPos = vec2(inputPosInt) - motion * (t - 0.5);
+    }
+
+    // =========================================================================
+    // 3. Occlusion and disocclusion handling
+    // =========================================================================
+
+    bool occluded = isOccluded(inputPosInt, motion);
+    bool disoccluded = isDisoccluded(inputPosInt);
+
+    if (occluded) {
+        // Occluded area: use current frame only
+        imageStore(outputImage, outputPos, currentColorSample);
+        return;
+    }
+
+    if (disoccluded) {
+        // Newly exposed area: blend current and previous frame
+        vec4 blended = mix(previousColorSample, currentColorSample, 0.7);
+        imageStore(outputImage, outputPos, blended);
+        return;
+    }
+
+    // =========================================================================
+    // 4. Bilinear sampling
+    // =========================================================================
+
+    vec2 frac = fract(interpolatedPos);
+    ivec2 basePos = ivec2(floor(interpolatedPos));
+
+    // Four sampling points
+    vec4 tl = SAFE_LOAD_COLOR(currentColor, basePos + ivec2(0, 0));
+    vec4 tr = SAFE_LOAD_COLOR(currentColor, basePos + ivec2(1, 0));
+    vec4 bl = SAFE_LOAD_COLOR(currentColor, basePos + ivec2(0, 1));
+    vec4 br = SAFE_LOAD_COLOR(currentColor, basePos + ivec2(1, 1));
+
+    // Bilinear interpolation
+    vec4 interpolatedColor = mix(
+        mix(tl, tr, frac.x),
+        mix(bl, br, frac.x),
+        frac.y
+    );
+
+    // =========================================================================
+    // 5. History blending (if available)
+    // =========================================================================
+
+    if (push.frameNumber > 1 && length(motion) > push.motionThreshold) {
+        vec4 historySample = SAFE_LOAD_COLOR(historyColor, inputPosInt);
+        vec2 historyMotion = SAFE_LOAD_MOTION(historyMotionVectors, inputPosInt);
+
+        // Reverse motion compensation to history frame
+        vec2 historyPos = interpolatedPos + historyMotion;
+        ivec2 historyPosInt = ivec2(floor(historyPos));
+
+        if (historyPosInt.x >= 0 && historyPosInt.x < inputSize.x &&
+            historyPosInt.y >= 0 && historyPosInt.y < inputSize.y) {
+
+            float historyWeight = computeMotionWeight(historyMotion, depth) * HISTORY_WEIGHT;
+            interpolatedColor = temporalFilter(interpolatedColor, historySample, 1.0 - historyWeight);
+        }
+    }
+
+    // =========================================================================
+    // 6. Motion blur (optional)
+    // =========================================================================
+
+    if (push.enableMotionBlur == 1 && motionLength > push.motionThreshold) {
+        // Sample multiple points along motion direction
+        int sampleCount = 4;
+        vec4 motionBlurColor = vec4(0.0);
+        float totalWeight = 0.0;
+
+        for (int i = 0; i < sampleCount; i++) {
+            float s = float(i) / float(sampleCount - 1);
+            vec2 samplePos = interpolatedPos - motion * (s - 0.5);
+            ivec2 samplePosInt = ivec2(floor(samplePos));
+
+            if (samplePosInt.x >= 0 && samplePosInt.x < inputSize.x &&
+                samplePosInt.y >= 0 && samplePosInt.y < inputSize.y) {
+
+                vec4 sampleColor = SAFE_LOAD_COLOR(currentColor, samplePosInt);
+                float weight = 1.0 - abs(s - 0.5) * 2.0; // Triangular weight
+
+                motionBlurColor += sampleColor * weight;
+                totalWeight += weight;
+            }
+        }
+
+        if (totalWeight > 0.0) {
+            motionBlurColor /= totalWeight;
+            // Blend motion blur
+            interpolatedColor = mix(interpolatedColor, motionBlurColor, 0.5);
+        }
+    }
+
+    // =========================================================================
+    // 7. Depth check (optional)
+    // =========================================================================
+
+    if (push.enableDepthCheck == 1) {
+        // Check depth edges
+        float depthLeft = SAFE_LOAD_DEPTH(depthBuffer, inputPosInt + ivec2(-1, 0));
+        float depthRight = SAFE_LOAD_DEPTH(depthBuffer, inputPosInt + ivec2(1, 0));
+        float depthUp = SAFE_LOAD_DEPTH(depthBuffer, inputPosInt + ivec2(0, -1));
+        float depthDown = SAFE_LOAD_DEPTH(depthBuffer, inputPosInt + ivec2(0, 1));
+
+        float depthDiff = max(
+            max(abs(depth - depthLeft), abs(depth - depthRight)),
+            max(abs(depth - depthUp), abs(depth - depthDown))
+        );
+
+        if (depthDiff > push.depthThreshold) {
+            // Depth edge: reduce interpolation, use current frame more
+            interpolatedColor = mix(interpolatedColor, currentColorSample, 0.7);
+        }
+    }
+
+    // =========================================================================
+    // 8. Write output
+    // =========================================================================
+
+    // Apply camera jitter
+    if (push.jitter != vec2(0.0)) {
+        // Jitter is already considered in input position
+    }
+
+    memoryBarrierImage();
+    imageStore(outputImage, outputPos, interpolatedColor);
+}

@@ -1,0 +1,365 @@
+#version 450
+
+#extension GL_ARB_separate_shader_objects : enable
+#extension GL_ARB_shading_language_420pack : enable
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std140, binding = 0) uniform FSR4Config {
+    int useOfficialSDK;
+    int sdkAvailable;
+    int hardwareSupportsFP8;
+    int fallbackMode;
+    float sharpness;
+    float denoiseStrength;
+    float detailBoost;
+    float aiConfidence;
+    int enableEdgeEnhancement;
+    int enableColorCorrection;
+    int enableDetailBoost;
+    int qualityMode;
+    ivec2 srcSize;
+    ivec2 dstSize;
+} fsr4Config;
+
+layout(set = 0, binding = 1, rgba16f) uniform image2D inputColor;
+layout(set = 0, binding = 2, r16f) uniform image2D inputDepth;
+layout(set = 0, binding = 3, rg16f) uniform image2D inputMotion;
+layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
+layout(set = 0, binding = 5, rgba16f) uniform image2D sdkIntermediate;
+
+#define PI 3.14159265359
+#define MIN_EPSILON 1e-6
+
+vec4 safeLoad(ivec2 pos) {
+    return imageLoad(inputColor, clamp(pos, ivec2(0), fsr4Config.srcSize - 1));
+}
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float saturate(float x) {
+    return clamp(x, 0.0, 1.0);
+}
+
+vec3 saturateRGB(vec3 c) {
+    return clamp(c, vec3(0.0), vec3(1.0));
+}
+
+float max3(vec3 v) {
+    return max(max(v.r, v.g), v.b);
+}
+
+float min3(vec3 v) {
+    return min(min(v.r, v.g), v.b);
+}
+
+struct EdgeInfo {
+    float strength;
+    vec2 direction;
+    float gradientH;
+    float gradientV;
+};
+
+EdgeInfo detectEdge(ivec2 pos) {
+    vec4 c  = safeLoad(pos).rgba;
+    vec4 cl = safeLoad(pos + ivec2(-1, 0)).rgba;
+    vec4 cr = safeLoad(pos + ivec2(1, 0)).rgba;
+    vec4 ct = safeLoad(pos + ivec2(0, -1)).rgba;
+    vec4 cb = safeLoad(pos + ivec2(0, 1)).rgba;
+    
+    vec3 lumaC  = c.rgb;
+    vec3 lumaL  = cl.rgb;
+    vec3 lumaR  = cr.rgb;
+    vec3 lumaT  = ct.rgb;
+    vec3 lumaB  = cb.rgb;
+    
+    float gradH = abs(luminance(lumaR) - luminance(lumaL));
+    float gradV = abs(luminance(lumaB) - luminance(lumaT));
+    
+    EdgeInfo info;
+    info.gradientH = gradH;
+    info.gradientV = gradV;
+    
+    float edgeMag = sqrt(gradH * gradH + gradV * gradV + MIN_EPSILON);
+    info.strength = min(edgeMag / 0.25, 1.0);
+    
+    if (edgeMag < MIN_EPSILON) {
+        info.direction = vec2(1.0, 0.0);
+    } else {
+        info.direction = normalize(vec2(gradH, gradV));
+        if (gradV > gradH) {
+            info.direction = vec2(-info.direction.y, info.direction.x);
+        }
+    }
+    
+    return info;
+}
+
+vec4 bilinearFallback(vec2 uv, ivec2 nearestPos) {
+    vec2 srcPixelUV = uv * vec2(fsr4Config.srcSize);
+    vec2 f = fract(srcPixelUV);
+    ivec2 basePos = ivec2(floor(srcPixelUV));
+    vec4 tl = safeLoad(basePos);
+    vec4 tr = safeLoad(basePos + ivec2(1, 0));
+    vec4 bl = safeLoad(basePos + ivec2(0, 1));
+    vec4 br = safeLoad(basePos + ivec2(1, 1));
+    return mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y);
+}
+
+vec4 directionalInterpolation(vec2 uv, EdgeInfo edge) {
+    vec2 srcPixelUV = uv * vec2(fsr4Config.srcSize);
+    vec2 fracPart = fract(srcPixelUV);
+    ivec2 basePos = ivec2(floor(srcPixelUV));
+    
+    float edgeBlend = edge.strength * fsr4Config.sharpness;
+    edgeBlend = clamp(edgeBlend, 0.0, 1.0);
+    
+    vec4 bilinearResult;
+    {
+        vec4 tl = safeLoad(basePos);
+        vec4 tr = safeLoad(basePos + ivec2(1, 0));
+        vec4 bl = safeLoad(basePos + ivec2(0, 1));
+        vec4 br = safeLoad(basePos + ivec2(1, 1));
+        
+        vec4 topMix = mix(tl, tr, fracPart.x);
+        vec4 botMix = mix(bl, br, fracPart.x);
+        bilinearResult = mix(topMix, botMix, fracPart.y);
+    }
+    
+    vec4 edgeResult;
+    {
+        float hWeight = 1.0 - edge.gradientH / (edge.gradientH + edge.gradientV + MIN_EPSILON);
+        float vWeight = 1.0 - edge.gradientV / (edge.gradientH + edge.gradientV + MIN_EPSILON);
+        
+        vec4 hSampleA = safeLoad(basePos + ivec2(-1, 0));
+        vec4 hSampleB = safeLoad(basePos + ivec2(2, 0));
+        vec4 hAvg = (hSampleA + hSampleB) * 0.25;
+        
+        vec4 vSampleA = safeLoad(basePos + ivec2(0, -1));
+        vec4 vSampleB = safeLoad(basePos + ivec2(0, 2));
+        vec4 vAvg = (vSampleA + vSampleB) * 0.25;
+        
+        vec4 hEnhanced = bilinearResult + (bilinearResult - hAvg) * hWeight * 0.5;
+        vec4 vEnhanced = bilinearResult + (bilinearResult - vAvg) * vWeight * 0.5;
+        
+        edgeResult = mix(hEnhanced, vEnhanced, 0.5);
+    }
+    
+    return mix(bilinearResult, edgeResult, edgeBlend);
+}
+
+vec4 adaptiveSharpenRCAS(vec4 pixel, ivec2 pos, float sharp) {
+    if (sharp <= 0.01) return pixel;
+    
+    vec4 c  = safeLoad(pos);
+    vec4 cl = safeLoad(pos + ivec2(-1, 0));
+    vec4 cr = safeLoad(pos + ivec2(1, 0));
+    vec4 ct = safeLoad(pos + ivec2(0, -1));
+    vec4 cb = safeLoad(pos + ivec2(0, 1));
+    
+    float peak = max(max3(abs(c.rgb - cl.rgb)), max3(abs(c.rgb - cr.rgb)));
+    peak = max(peak, max3(abs(c.rgb - ct.rgb)));
+    peak = max(peak, max3(abs(c.rgb - cb.rgb)));
+    
+    vec4 blur = (cl + cr + ct + cb) * 0.25;
+    vec4 diff = c - blur;
+    
+    float sharpenAmount = sharp * 2.0;
+    float limit = peak * sharpenAmount;
+    
+    vec4 sharpened = c + clamp(diff, -limit, limit);
+    
+    float maxVal = max3(sharpened.rgb);
+    float minVal = min3(sharpened.rgb);
+    float clampMax = max(maxVal, max3(c.rgb)) - 0.5 * sharpenAmount;
+    float clampMin = min(minVal, min3(c.rgb)) + 0.5 * sharpenAmount;
+    
+    sharpened.rgb = clamp(sharpened.rgb, clampMin, clampMax);
+    
+    return sharpened;
+}
+
+vec4 detailEnhancement(vec4 pixel, ivec2 pos, float amount) {
+    if (amount <= 0.01) return pixel;
+    
+    vec4 c  = safeLoad(pos);
+    vec4 cll= safeLoad(pos + ivec2(-1,-1));
+    vec4 cl = safeLoad(pos + ivec2(-1, 0));
+    vec4 clr= safeLoad(pos + ivec2(-1, 1));
+    vec4 ct = safeLoad(pos + ivec2(0, -1));
+    vec4 cb = safeLoad(pos + ivec2(0, 1));
+    vec4 crl= safeLoad(pos + ivec2(1, -1));
+    vec4 cr = safeLoad(pos + ivec2(1, 0));
+    vec4 crr= safeLoad(pos + ivec2(1, 1));
+    
+    vec4 localMin = min(min(min(cll, cl), clr), min(ct, cb));
+    localMin = min(localMin, min(min(crl, cr), crr));
+    localMin = min(localMin, c);
+    
+    vec4 localMax = max(max(max(cll, cl), clr), max(ct, cb));
+    localMax = max(localMax, max(max(crl, cr), crr));
+    localMax = max(localMax, c);
+    
+    vec4 range = localMax - localMin;
+    vec4 centerValue = (c - localMin) / (range + MIN_EPSILON);
+    
+    float boost = pow(centerValue.r, 1.0 / (1.0 + amount * 2.0));
+    boost = (boost - 0.5) * amount + 0.5;
+    
+    vec4 enhanced = c + (c - (localMin + localMax) * 0.5) * boost * amount * 0.5;
+    
+    enhanced.rgb = clamp(enhanced.rgb, localMin.rgb, localMax.rgb);
+    
+    return mix(c, enhanced, amount * 0.7);
+}
+
+vec4 antiAliasingPass(vec4 pixel, vec2 uv) {
+    vec2 srcCoord = uv * vec2(fsr4Config.srcSize);
+    vec2 fracCoord = fract(srcCoord);
+    
+    float distToCenter = length(fracCoord - 0.5) * 2.0;
+    float aaFactor = 1.0 - distToCenter * 0.15;
+    
+    vec4 blurred;
+    {
+        ivec2 basePos = ivec2(floor(srcCoord));
+        vec4 sum = vec4(0.0);
+        float totalW = 0.0;
+        
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                ivec2 samplePos = basePos + ivec2(dx, dy);
+                vec4 sampleColor = safeLoad(samplePos);
+                float dist = length(vec2(float(dx), float(dy))) * 0.5;
+                float weight = exp(-dist * dist * 1.5);
+                sum += sampleColor * weight;
+                totalW += weight;
+            }
+        }
+        blurred = sum / totalW;
+    }
+    
+    return mix(pixel, blurred, (1.0 - aaFactor) * 0.3);
+}
+
+vec4 denoisePass(vec4 pixel, ivec2 pos, float strength) {
+    if (strength <= 0.01) return pixel;
+    
+    vec4 c = safeLoad(pos);
+    vec4 neighbors[4];
+    neighbors[0] = safeLoad(pos + ivec2(-1, 0));
+    neighbors[1] = safeLoad(pos + ivec2(1, 0));
+    neighbors[2] = safeLoad(pos + ivec2(0, -1));
+    neighbors[3] = safeLoad(pos + ivec2(0, 1));
+    
+    vec4 denoised = c;
+    for (int i = 0; i < 4; i++) {
+        vec4 diff = abs(c - neighbors[i]);
+        float colorDist = dot(diff.rgb, vec3(0.299, 0.587, 0.114));
+        float weight = exp(-colorDist * colorDist / (strength * 0.01 + MIN_EPSILON));
+        denoised = mix(denoised, neighbors[i], weight * strength * 0.5);
+    }
+    
+    return denoised;
+}
+
+vec4 motionAwareBlend(vec4 currentColor, vec2 uv) {
+    vec2 motion = imageLoad(inputMotion, ivec2(uv * vec2(fsr4Config.srcSize))).rg;
+    float motionMagnitude = length(motion);
+    
+    float depth = imageLoad(inputDepth, ivec2(uv * vec2(fsr4Config.srcSize))).r;
+    
+    float stabilityFactor = 1.0 - saturate(motionMagnitude * 5.0);
+    stabilityFactor *= (depth > 0.1 && depth < 0.99) ? 1.0 : 0.7;
+    
+    vec4 smoothed = currentColor;
+    {
+        ivec2 basePos = ivec2(uv * vec2(fsr4Config.srcSize));
+        vec4 sum = currentColor;
+        for (int i = 1; i <= 2; i++) {
+            sum += safeLoad(basePos + ivec2(i, 0));
+            sum += safeLoad(basePos + ivec2(-i, 0));
+            sum += safeLoad(basePos + ivec2(0, i));
+            sum += safeLoad(basePos + ivec2(0, -i));
+        }
+        smoothed = sum / 9.0;
+    }
+    
+    return mix(currentColor, smoothed, (1.0 - stabilityFactor) * 0.3);
+}
+
+void main() {
+    ivec2 outputPos = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outputSize = imageSize(outputColor).xy;
+    
+    if (outputPos.x >= outputSize.x || outputPos.y >= outputSize.y) {
+        return;
+    }
+    
+    vec2 uv = (vec2(outputPos) + 0.5) / vec2(fsr4Config.dstSize);
+    
+    vec4 result;
+    
+    if (fsr4Config.useOfficialSDK == 1 && fsr4Config.sdkAvailable == 1) {
+        result = imageLoad(sdkIntermediate, outputPos);
+    } else {
+        vec2 srcUV = uv;
+        
+        ivec2 nearestSrcPos = ivec2(srcUV * vec2(fsr4Config.srcSize));
+        EdgeInfo edge = detectEdge(nearestSrcPos);
+        
+        vec4 interpolated;
+        
+        switch (fsr4Config.qualityMode) {
+            case 0:
+                interpolated = directionalInterpolation(srcUV, edge);
+                break;
+            case 1: {
+                vec4 bilinear = bilinearFallback(srcUV, nearestSrcPos);
+                interpolated = mix(bilinear, directionalInterpolation(srcUV, edge), edge.strength);
+                break;
+            }
+            case 2:
+            default:
+                interpolated = bilinearFallback(srcUV, nearestSrcPos);
+                break;
+        }
+        
+        result = interpolated;
+        
+        if (fsr4Config.denoiseStrength > 0.01) {
+            result = denoisePass(result, nearestSrcPos, fsr4Config.denoiseStrength);
+        }
+        
+        if (fsr4Config.enableEdgeEnhancement == 1 && fsr4Config.sharpness > 0.01) {
+            result = adaptiveSharpenRCAS(result, nearestSrcPos, fsr4Config.sharpness);
+        }
+        
+        if (fsr4Config.enableDetailBoost == 1 && fsr4Config.detailBoost > 0.01) {
+            result = detailEnhancement(result, nearestSrcPos, fsr4Config.detailBoost);
+        }
+        
+        result = antiAliasingPass(result, uv);
+        
+        result = motionAwareBlend(result, uv);
+        
+        if (fsr4Config.enableColorCorrection == 1) {
+            vec3 color = result.rgb;
+            
+            float contrast = 1.0 + fsr4Config.sharpness * 0.15;
+            color = pow(color, vec3(1.0 / contrast));
+            color = (color - 0.5) * contrast + 0.5;
+            
+            float lum = luminance(color);
+            float saturation = 1.0 + fsr4Config.detailBoost * 0.1;
+            color = mix(vec3(lum), color, saturation);
+            
+            result.rgb = saturateRGB(color);
+        }
+    }
+    
+    result.a = 1.0;
+    imageStore(outputColor, outputPos, result);
+}

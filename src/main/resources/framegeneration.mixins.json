@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.framegeneration.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "framegeneration.refmap.json",
+  "client": [
+    "MixinOfficialFSRIntegration"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

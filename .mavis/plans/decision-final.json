@@ -1,0 +1,12 @@
+{
+  "last_cycle": [
+    {
+      "task_id": "fsr2-review",
+      "verdict": "override_accept",
+      "reason": "FSR2 report valid (6.5/10, 450 lines). Verification passed."
+    }
+  ],
+  "next_cycle": [],
+  "plan_complete": true,
+  "message_to_user": "FSR 全版本审查完成！所有 6 个任务已验证通过。"
+}

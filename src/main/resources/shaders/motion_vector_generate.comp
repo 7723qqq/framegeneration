@@ -1,0 +1,57 @@
+#version 450
+
+// Motion Vector Generation Compute Shader
+// Generate motion vector data for each vertex
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Input: vertex data
+layout(std430, binding = 0) readonly buffer VertexData {
+    vec4 positions[];
+};
+
+// Input: matrix data
+layout(std140, binding = 1) uniform MatrixData {
+    mat4 currentMVP;
+    mat4 previousMVP;
+    vec2 viewportScale;
+} matrixData;
+
+// Output: motion vectors
+layout(rg16f, binding = 2) uniform writeonly image2D motionVectors;
+
+// Push constants
+layout(push_constant) uniform PushConstants {
+    ivec2 imageSize;
+    uint vertexCount;
+    uint padding;
+} push;
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+
+    if (coord.x >= push.imageSize.x || coord.y >= push.imageSize.y) {
+        return;
+    }
+
+    uint vertexIndex = coord.y * push.imageSize.x + coord.x;
+
+    if (vertexIndex >= push.vertexCount) {
+        imageStore(motionVectors, coord, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    vec4 currentPosition = positions[vertexIndex];
+
+    vec4 currentClip = matrixData.currentMVP * currentPosition;
+    vec4 previousClip = matrixData.previousMVP * currentPosition;
+
+    vec3 currentNDC = currentClip.xyz / max(currentClip.w, 0.0001);
+    vec3 previousNDC = previousClip.xyz / max(previousClip.w, 0.0001);
+
+    vec2 ndcMotion = currentNDC.xy - previousNDC.xy;
+
+    vec2 pixelMotion = ndcMotion * matrixData.viewportScale;
+
+    imageStore(motionVectors, coord, vec4(pixelMotion, 0.0, 1.0));
+}

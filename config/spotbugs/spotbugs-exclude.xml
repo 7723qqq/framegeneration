@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SpotBugs Exclusion Filter — FrameGeneration Project
+  Version: 1.0 — Ultimate Strict Mode
+  Last Updated: 2026-05-22
+
+  SpotBugs performs bytecode-level analysis that can detect:
+    - Null pointer dereferences
+    - Resource leaks (streams, connections)
+    - Deadlocks and threading issues
+    - Incorrect equals/hashCode implementations
+    - Security vulnerabilities
+
+  This filter excludes known false positives and Forge/Mixin generated code.
+  All other findings are treated as real bugs that must be fixed.
+-->
+<FindBugsFilter>
+    <!-- ===================================================================== -->
+    <!-- Exclude ForgeGradle generated code -->
+    <!-- ===================================================================== -->
+    <!-- ForgeGradle generates accessor transformers and mixin bridges that
+         trigger many SpotBugs false positives. These are safe to exclude. -->
+    <Match>
+        <Package name="net.minecraftforge.*"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- Exclude Mixin generated/processed code -->
+    <!-- ===================================================================== -->
+    <!-- Mixin generates bytecode transformations that SpotBugs can't understand -->
+    <Match>
+        <Package name="org.spongepowered.*"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- Exclude test code from strict null analysis -->
+    <!-- ===================================================================== -->
+    <!-- Test code often intentionally passes null to verify error handling -->
+    <Match>
+        <Source name="~.*Test\.java"/>
+        <Bug code="NP"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- JNI boundary layer: allow native method patterns -->
+    <!-- ===================================================================== -->
+    <!-- JNI native methods don't have a Java body, which triggers
+         several SpotBugs warnings. These are by design. -->
+    <Match>
+        <Method name="~.*native.*"/>
+        <Bug pattern="NM_METHOD_NATIVE"/>
+    </Match>
+
+    <!-- JNI methods that return pointers as long values -->
+    <Match>
+        <Class name="~.*JNI.*"/>
+        <Bug pattern="RV_RETURN_VALUE_IGNORED"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- Vulkan/JNI interop: allow intentional type conversions -->
+    <!-- ===================================================================== -->
+    <!-- Vulkan handles are represented as long in Java but are pointers in C++.
+         This intentional mismatch triggers type conversion warnings. -->
+    <Match>
+        <Class name="~.*Vulkan.*"/>
+        <Bug pattern="BC_VACUOUS_INSTANCEOF"/>
+    </Match>
+
+    <Match>
+        <Class name="~.*FSR3.*"/>
+        <Bug pattern="BC_VACUOUS_INSTANCEOF"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- Minecraft Mod patterns: allow specific Forge idioms -->
+    <!-- ===================================================================== -->
+    <!-- Forge event handlers often catch broad exceptions by design -->
+    <Match>
+        <Method name="~.*onEvent.*"/>
+        <Bug pattern="REC_CATCH_EXCEPTION"/>
+    </Match>
+
+    <!-- Forge registry objects use lazy initialization -->
+    <Match>
+        <Method name="~.*register.*"/>
+        <Bug pattern="LI_LAZY_INIT_STATIC"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- Intentional design patterns: allow with documentation -->
+    <!-- ===================================================================== -->
+
+    <!-- Logger fields are intentionally static final — not a waste -->
+    <Match>
+        <Field name="LOGGER"/>
+        <Bug pattern="URF_UNREAD_PUBLIC_OR_PROTECTED_FIELD"/>
+    </Match>
+
+    <!-- serialVersionUID is required for Serializable but not always read -->
+    <Match>
+        <Field name="serialVersionUID"/>
+        <Bug pattern="URF_UNREAD_PUBLIC_OR_PROTECTED_FIELD"/>
+    </Match>
+
+    <!-- ===================================================================== -->
+    <!-- STRICT: Everything else must be fixed -->
+    <!-- ===================================================================== -->
+    <!-- All SpotBugs findings NOT matched by the above filters are real bugs
+         that must be addressed. The build will fail on any unfixed finding.
+
+         Key high-severity patterns to watch for:
+           - NP_NULL_ON_SOME_PATH: Null pointer dereference possible
+           - RCN_REDUNDANT_NULLCHECK: Redundant null check (dead code)
+           - DM_NUMBER_CTOR: Inefficient number constructor
+           - EQ_COMPARE_CLASS_USE_OBJECT_EQUALS: equals() misuse
+           - RV_RETURN_VALUE_IGNORED: Ignored return value
+           - RU_INVOKE_RUN: Calling run() instead of start()
+           - SWL_SLEEP_WITH_LOCK_HOLD: Sleep with lock held (deadlock risk)
+           - UL_UNRELEASED_LOCK: Unreleased lock (deadlock risk)
+           - SQL_NONCONSTANT_STRING_PASSED: SQL injection risk
+    -->
+</FindBugsFilter>

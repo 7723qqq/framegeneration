@@ -1,0 +1,77 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0, r32f) uniform readonly image2D u_depthTexture;
+layout(binding = 1, rg16f) uniform writeonly image2D u_motionVectors;
+
+layout(push_constant) uniform PushConstants {
+    mat4 currentViewProj;
+    mat4 previousViewProj;
+    mat4 inverseCurrentViewProj;
+    mat4 inversePreviousViewProj;
+    vec2 jitterOffset;
+    vec2 previousJitterOffset;
+    vec2 resolution;
+    vec2 depthParams;
+    uint width;
+    uint height;
+    int depthInverted;
+    int depthInfinite;
+} pc;
+
+float linearizeDepth(float depth) {
+    float near = pc.depthParams.x;
+    float far = pc.depthParams.y;
+    
+    if (pc.depthInverted != 0) {
+        if (pc.depthInfinite != 0) {
+            return near / (depth + 0.0001);
+        } else {
+            return (near * far) / (far - depth * (far - near));
+        }
+    } else {
+        if (pc.depthInfinite != 0) {
+            return near / (1.0 - depth + 0.0001);
+        } else {
+            return (near * far) / (far - depth * (far - near));
+        }
+    }
+}
+
+void main() {
+    ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
+    
+    if (pixelCoord.x >= int(pc.width) || pixelCoord.y >= int(pc.height)) {
+        return;
+    }
+    
+    float depth = imageLoad(u_depthTexture, pixelCoord).r;
+    
+    vec2 motion = vec2(0.0);
+    
+    if (depth > 0.0001 && depth < 0.9999) {
+        float linearDepth = linearizeDepth(depth);
+        
+        vec2 uv = (vec2(pixelCoord) + 0.5) / pc.resolution;
+        vec2 ndc = uv * 2.0 - 1.0;
+        
+        vec4 clipPos = vec4(ndc.x, ndc.y, depth * 2.0 - 1.0, 1.0);
+        
+        vec4 worldPos = pc.inverseCurrentViewProj * clipPos;
+        worldPos /= max(worldPos.w, 0.0001);
+        
+        vec4 prevClipPos = pc.previousViewProj * worldPos;
+        
+        if (abs(prevClipPos.w) > 0.0001) {
+            vec2 prevNDC = prevClipPos.xy / prevClipPos.w;
+            
+            vec2 jitterCorrectedNDC = ndc - pc.jitterOffset * 2.0;
+            vec2 prevJitterCorrectedNDC = prevNDC - pc.previousJitterOffset * 2.0;
+            
+            motion = (jitterCorrectedNDC - prevJitterCorrectedNDC) * pc.resolution * 0.5;
+        }
+    }
+    
+    imageStore(u_motionVectors, pixelCoord, vec4(motion, 0.0, 1.0));
+}

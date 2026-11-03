@@ -1,0 +1,93 @@
+#version 450
+#extension GL_ARB_separate_shader_objects : enable
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0, rgba8) uniform readonly image2D inputImage;
+layout(binding = 1, rgba8) uniform writeonly image2D outputImage;
+
+layout(binding = 2) uniform Params {
+    float blendFactor;
+    int srcWidth;
+    int srcHeight;
+    int dstWidth;
+    int dstHeight;
+    float sharpness;
+    float padding[3];
+} params;
+
+shared vec4 sharedColor[16][16];
+
+vec4 sampleBilinear(ivec2 pos) {
+    vec2 srcSize = vec2(params.srcWidth, params.srcHeight);
+    vec2 dstSize = vec2(params.dstWidth, params.dstHeight);
+    vec2 scale = srcSize / dstSize;
+
+    vec2 uv = (vec2(pos) + 0.5) * scale;
+    ivec2 iuv = ivec2(floor(uv));
+    vec2 frac = fract(uv);
+
+    ivec2 p00 = clamp(iuv, ivec2(0), ivec2(params.srcWidth - 1, params.srcHeight - 1));
+    ivec2 p10 = clamp(iuv + ivec2(1, 0), ivec2(0), ivec2(params.srcWidth - 1, params.srcHeight - 1));
+    ivec2 p01 = clamp(iuv + ivec2(0, 1), ivec2(0), ivec2(params.srcWidth - 1, params.srcHeight - 1));
+    ivec2 p11 = clamp(iuv + ivec2(1, 1), ivec2(0), ivec2(params.srcWidth - 1, params.srcHeight - 1));
+
+    vec4 c00 = imageLoad(inputImage, p00);
+    vec4 c10 = imageLoad(inputImage, p10);
+    vec4 c01 = imageLoad(inputImage, p01);
+    vec4 c11 = imageLoad(inputImage, p11);
+
+    vec4 c0 = mix(c00, c10, frac.x);
+    vec4 c1 = mix(c01, c11, frac.x);
+
+    return mix(c0, c1, frac.y);
+}
+
+vec4 laplacianEnhance(vec4 baseColor, ivec2 pos) {
+    vec2 srcSize = vec2(params.srcWidth, params.srcHeight);
+
+    float kernel[3][3] = float[3][3](
+        float[3](0.0, -1.0, 0.0),
+        float[3](-1.0, 4.0, -1.0),
+        float[3](0.0, -1.0, 0.0)
+    );
+
+    vec4 laplacian = vec4(0.0);
+
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 samplePos = pos + ivec2(dx, dy);
+            samplePos = clamp(samplePos, ivec2(0), ivec2(params.srcWidth - 1, params.srcHeight - 1));
+
+            float k = kernel[dy + 1][dx + 1];
+            if (k != 0.0) {
+                vec4 sampleColor = imageLoad(inputImage, samplePos);
+                laplacian += k * sampleColor;
+            }
+        }
+    }
+
+    float sharpenStrength = params.sharpness * 0.5;
+    vec4 sharpened = baseColor + laplacian * sharpenStrength;
+
+    return clamp(sharpened, vec4(0.0), vec4(1.0));
+}
+
+void main() {
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+
+    if (pos.x >= params.dstWidth || pos.y >= params.dstHeight) {
+        return;
+    }
+
+    vec4 bilinearColor = sampleBilinear(pos);
+
+    vec4 sharpenedColor = laplacianEnhance(bilinearColor, pos);
+
+    vec4 finalColor = mix(bilinearColor, sharpenedColor, 0.5);
+
+    finalColor.a = 1.0;
+    finalColor = clamp(finalColor, vec4(0.0), vec4(1.0));
+
+    imageStore(outputImage, pos, finalColor);
+}

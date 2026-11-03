@@ -1,0 +1,72 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D outMotionVectors;
+
+layout(set = 0, binding = 1) uniform texture2D depthTexture;
+layout(set = 0, binding = 1) uniform sampler depthSampler;
+
+layout(set = 0, binding = 2) uniform CurrentFrameData {
+    mat4 currentViewProjMatrix;
+    mat4 invCurrentViewProjMatrix;
+    vec2 jitterOffset;
+    vec2 resolution;
+} current;
+
+layout(set = 0, binding = 3) uniform PreviousFrameData {
+    mat4 previousViewProjMatrix;
+    mat4 invPreviousViewProjMatrix;
+    vec2 prevJitterOffset;
+    vec2 prevResolution;
+} previous;
+
+float linearizeDepth(float depth, float near, float far) {
+    return near * far / (far + depth * (near - far));
+}
+
+vec4 reconstructWorldPosition(vec2 ndc, float depth, mat4 invViewProj) {
+    vec4 clipSpace = vec4(ndc, depth, 1.0);
+    vec4 worldPos = invViewProj * clipSpace;
+    return worldPos / worldPos.w;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 resolution = ivec2(current.resolution);
+    
+    if (coord.x >= resolution.x || coord.y >= resolution.y) {
+        return;
+    }
+    
+    float depth = texelFetch(depthTexture, coord, 0).r;
+    
+    if (depth >= 1.0 || depth <= 0.0) {
+        imageStore(outMotionVectors, coord, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    
+    vec2 uv = (vec2(coord) + 0.5) / resolution;
+    
+    vec2 ndc = uv * 2.0 - 1.0;
+    
+    ndc += current.jitterOffset / resolution * 2.0;
+    
+    float linearDepth = linearizeDepth(depth, 0.1, 10000.0);
+    
+    vec4 currentWorldPos = reconstructWorldPosition(vec3(ndc, linearDepth), current.invCurrentViewProjMatrix);
+    
+    vec4 previousClipPos = previous.previousViewProjMatrix * currentWorldPos;
+    previousClipPos /= previousClipPos.w;
+    
+    vec2 previousNdc = previousClipPos.xy;
+    previousNdc -= previous.prevJitterOffset / previous.prevResolution * 2.0;
+    
+    vec2 currentPixelPos = (ndc + 1.0) * 0.5 * resolution;
+    vec2 previousPixelPos = (previousNdc + 1.0) * 0.5 * previous.prevResolution;
+    
+    vec2 motionVector = currentPixelPos - previousPixelPos;
+    
+    imageStore(outMotionVectors, coord, vec4(motionVector, 0.0, 1.0));
+}

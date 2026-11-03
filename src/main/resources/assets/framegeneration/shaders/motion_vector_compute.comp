@@ -1,0 +1,157 @@
+#version 430 core
+
+/**
+ * FSR3 Motion Vector Calculation Shader
+ *
+ * Motion vectors are the core data for FSR3 temporal reconstruction,
+ * representing the screen-space displacement of each pixel from the previous frame to the current frame.
+ *
+ * Inputs:
+ * - Current frame depth texture
+ * - Current frame MVP matrix
+ * - Previous frame MVP matrix
+ * - Render resolution
+ *
+ * Outputs:
+ * - R16G16_SFLOAT format motion vector texture
+ * - Value range: [-width, width] x [-height, height] (pixel displacement)
+ *
+ * Reference: AMD FSR3 SDK, dlssg-to-fsr3
+ */
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Input textures
+layout(binding = 0) uniform sampler2D u_depthTexture;
+
+// Output textures
+layout(binding = 0, rgba16f) uniform writeonly image2D u_motionVectorOutput;
+
+// Uniform constants
+layout(std140, binding = 0) uniform Matrices {
+    mat4 u_currentViewProjection;
+    mat4 u_previousViewProjection;
+    mat4 u_inverseViewProjection;
+    mat4 u_inverseProjection;
+    mat4 u_inverseView;
+    vec2 u_jitterOffset;
+    vec2 u_previousJitterOffset;
+    float u_nearPlane;
+    float u_farPlane;
+    vec2 u_renderSize;
+    vec2 u_displaySize;
+    int u_frameIndex;
+    int u_depthInverted;
+    int u_depthInfinite;
+};
+
+// Constants
+const float EPSILON = 1e-6f;
+
+/**
+ * Reconstruct world space position from depth texture
+ *
+ * @param depth Depth value
+ * @param uv Texture coordinates [0, 1]
+ * @return World space position
+ */
+vec3 reconstructWorldPosition(float depth, vec2 uv) {
+    vec2 ndc = uv * 2.0f - 1.0f;
+
+    float linearDepth = depth;
+    if (u_depthInverted == 1) {
+        linearDepth = 1.0f - depth;
+    }
+
+    vec4 clipPos = vec4(ndc, linearDepth * 2.0f - 1.0f, 1.0f);
+
+    vec4 viewPos = u_inverseProjection * clipPos;
+    viewPos /= max(viewPos.w, EPSILON);
+
+    vec4 worldPos = u_inverseView * viewPos;
+
+    return worldPos.xyz;
+}
+
+/**
+ * Reconstruct view space position from depth
+ */
+vec3 reconstructViewPosition(float depth, vec2 uv) {
+    vec2 ndc = uv * 2.0f - 1.0f;
+
+    float linearDepth = depth;
+    if (u_depthInverted == 1) {
+        linearDepth = 1.0f - depth;
+    }
+
+    vec4 clipPos = vec4(ndc, linearDepth * 2.0f - 1.0f, 1.0f);
+    vec4 viewPos = u_inverseProjection * clipPos;
+    viewPos /= max(viewPos.w, EPSILON);
+
+    return viewPos.xyz;
+}
+
+/**
+ * Calculate screen-space motion vector
+ *
+ * @param worldPos World space position
+ * @return Screen-space motion vector (pixel displacement)
+ */
+vec2 calculateMotionVector(vec3 worldPos) {
+    vec4 currentClipPos = u_currentViewProjection * vec4(worldPos, 1.0f);
+    vec2 currentNDC = currentClipPos.xy / max(currentClipPos.w, EPSILON);
+
+    vec4 previousClipPos = u_previousViewProjection * vec4(worldPos, 1.0f);
+    vec2 previousNDC = previousClipPos.xy / max(previousClipPos.w, EPSILON);
+
+    vec2 ndcMotion = currentNDC - previousNDC;
+
+    vec2 pixelMotion = ndcMotion * u_renderSize * 0.5f;
+
+    vec2 jitterDelta = u_jitterOffset - u_previousJitterOffset;
+    pixelMotion -= jitterDelta * u_renderSize;
+
+    return pixelMotion;
+}
+
+/**
+ * Check if motion vector is valid
+ */
+bool isValidMotion(vec2 motion) {
+    float lengthSq = dot(motion, motion);
+    float maxLength = max(u_renderSize.x, u_renderSize.y);
+    return lengthSq < maxLength * maxLength && !isnan(motion.x) && !isnan(motion.y);
+}
+
+void main() {
+    ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
+
+    if (pixelCoord.x >= int(u_renderSize.x) || pixelCoord.y >= int(u_renderSize.y)) {
+        return;
+    }
+
+    vec2 uv = (vec2(pixelCoord) + 0.5f) / u_renderSize;
+
+    float depth = textureLod(u_depthTexture, uv, 0.0f).r;
+
+    vec2 motionVector = vec2(0.0f);
+
+    bool isSkybox = false;
+    if (u_depthInverted == 1) {
+        isSkybox = (depth < EPSILON);
+    } else {
+        isSkybox = (depth > 1.0f - EPSILON);
+    }
+
+    if (!isSkybox) {
+        vec3 worldPos = reconstructWorldPosition(depth, uv);
+
+        motionVector = calculateMotionVector(worldPos);
+
+        if (!isValidMotion(motionVector)) {
+            motionVector = vec2(0.0f);
+        }
+    }
+
+    imageStore(u_motionVectorOutput, pixelCoord, vec4(motionVector, 0.0f, 1.0f));
+}

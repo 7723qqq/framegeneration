@@ -1,0 +1,115 @@
+#version 450
+
+// FSR3 Reactive Mask Compute Shader
+// Generate reactive mask for marking pixel areas that need special handling
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Input textures
+layout(set = 0, binding = 0) uniform sampler2D color_texture;
+layout(set = 0, binding = 1) uniform sampler2D depth_texture;
+layout(set = 0, binding = 2) uniform sampler2D motion_vectors;
+
+// Output mask texture
+layout(set = 0, binding = 3, rgba8) uniform writeonly image2D reactive_mask;
+
+// Configuration parameters
+layout(push_constant) uniform PushConstants {
+    float transparency_threshold;
+    float motion_threshold;
+    float depth_threshold;
+    ivec2 texture_size;
+} pc;
+
+// Transparency detection function
+bool isTransparentPixel(vec4 color) {
+    if (color.a < pc.transparency_threshold) {
+        return true;
+    }
+
+    vec3 hsv = rgbToHsv(color.rgb);
+
+    // Water color detection
+    if (hsv.x > 0.5 && hsv.x < 0.7 && hsv.y > 0.3 && hsv.z > 0.4) {
+        return true;
+    }
+
+    // Glass/ice detection
+    if (hsv.z > 0.8 && hsv.y < 0.2) {
+        return true;
+    }
+
+    return false;
+}
+
+// Motion vector detection function
+bool hasMotion(vec2 motion_vector) {
+    float motion_magnitude = length(motion_vector);
+    return motion_magnitude > pc.motion_threshold;
+}
+
+// Depth discontinuity detection function
+bool hasDepthDiscontinuity(float depth, ivec2 coord) {
+    float depth_left = texelFetch(depth_texture, coord + ivec2(-1, 0), 0).r;
+    float depth_right = texelFetch(depth_texture, coord + ivec2(1, 0), 0).r;
+    float depth_top = texelFetch(depth_texture, coord + ivec2(0, -1), 0).r;
+    float depth_bottom = texelFetch(depth_texture, coord + ivec2(0, 1), 0).r;
+
+    float grad_x = abs(depth_right - depth_left);
+    float grad_y = abs(depth_bottom - depth_top);
+    float gradient = sqrt(grad_x * grad_x + grad_y * grad_y);
+
+    return gradient > pc.depth_threshold;
+}
+
+// RGB to HSV conversion
+vec3 rgbToHsv(vec3 rgb) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(rgb.bg, K.wz), vec4(rgb.gb, K.xy), step(rgb.b, rgb.g));
+    vec4 q = mix(vec4(p.xyw, rgb.r), vec4(rgb.r, p.yzx), step(p.x, rgb.r));
+
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    vec3 hsv = vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+
+    return hsv;
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+
+    if (coord.x >= pc.texture_size.x || coord.y >= pc.texture_size.y) {
+        return;
+    }
+
+    vec4 color = texelFetch(color_texture, coord, 0);
+    float depth = texelFetch(depth_texture, coord, 0).r;
+    vec2 motion_vector = texelFetch(motion_vectors, coord, 0).rg;
+
+    float reactivity = 0.0;
+
+    if (isTransparentPixel(color)) {
+        reactivity = max(reactivity, 0.5);
+    }
+
+    if (hasMotion(motion_vector)) {
+        reactivity = max(reactivity, 0.3);
+    }
+
+    if (hasDepthDiscontinuity(depth, coord)) {
+        reactivity = max(reactivity, 0.2);
+    }
+
+    ivec2 left_coord = max(coord - ivec2(1, 0), ivec2(0));
+    ivec2 right_coord = min(coord + ivec2(1, 0), pc.texture_size - ivec2(1));
+    vec4 color_left = texelFetch(color_texture, left_coord, 0);
+    vec4 color_right = texelFetch(color_texture, right_coord, 0);
+
+    float edge_strength = length(color.rgb - color_left.rgb) + length(color.rgb - color_right.rgb);
+    if (edge_strength > 0.1) {
+        reactivity = max(reactivity, 0.4);
+    }
+
+    vec4 mask_color = vec4(reactivity, reactivity, reactivity, 1.0);
+    imageStore(reactive_mask, coord, mask_color);
+}

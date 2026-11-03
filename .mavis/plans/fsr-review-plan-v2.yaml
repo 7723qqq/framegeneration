@@ -1,0 +1,272 @@
+version: 1
+plan:
+  name: 'FSR 全版本实现完整性审查'
+  max_concurrency: 6
+  max_consecutive_failures: 2
+  max_cycles: 15
+tasks:
+  - id: fsr1-review
+    title: 'FSR1 完整实现审查'
+    prompt: |
+      审查 FSR1 (AMD FidelityFX Super Resolution 1) 的完整实现。
+
+      工作目录: C:\Users\34730\Desktop\framegeneration
+
+      审查要点:
+      1. JNI 接口完整性: 检查 fsr1_official_api.cpp, fsr1_upscale.cpp 中的函数导出
+      2. Java 绑定: 检查 FSR1Native.java, FSR1OfficialAPI.java 的接口定义
+      3. 核心算法: 升频算法实现、资源管理、内存分配
+      4. Vulkan 后端: Vulkan 实现支持
+      5. OpenGL 后端: OpenGL 实现支持
+
+      验证方法:
+      1. 搜索所有 FSR1 相关函数: grep "fsr1|FSR1|upscale" 检查实现
+      2. 检查 JNI 函数导出: 确认 Java 调用链完整
+      3. 检查错误处理: 空指针、资源泄漏
+      4. 检查配置选项: 锐度、质量模式
+
+      输出: 详细的审查报告，包括:
+      - 实现完整性评分 (0-100%)
+      - 缺失功能列表
+      - 潜在问题
+      - 改进建议
+    assigned_to: general
+    verified_by: general
+    verify_prompt: |
+      独立验证 FSR1 实现的完整性:
+      1. 运行 grep 检查关键函数存在性
+      2. 对比 JNI 接口与 Java 绑定的一致性
+      3. 检查是否有未实现的占位符函数
+      4. 评估错误处理是否完整
+    timeout_ms: 300000
+
+  - id: fsr2-review
+    title: 'FSR2 (FSR 2.x) 完整实现审查'
+    prompt: |
+      审查 FSR2 (AMD FidelityFX Super Resolution 2) 的完整实现。
+
+      工作目录: C:\Users\34730\Desktop\framegeneration
+
+      审查要点:
+      1. JNI 接口: fsr2_vulkan.cpp, fsr2_validation.cpp, fsr2_temporal_upscale.cpp
+      2. Java 绑定: FSR2Context.java, FSRAdapter.java
+      3. 核心功能:
+         - 感知锐度导向 (Perception-based Quality)
+         - 动态分辨率
+         - 锐度增强
+         - 时间性稳定
+      4. Vulkan 后端实现
+      5. 质量模式支持 (Ultra Quality, Quality, Balanced, Performance)
+      6. EASU (Edge Adaptive Spatial Upscaling) 实现
+      7. RCAS (Robust Contrast Adaptive Sharpening) 实现
+
+      验证方法:
+      1. 检查所有 FSR2 相关函数导出
+      2. 验证质量模式枚举完整性
+      3. 检查 TensorFlow/LSTM 神经网络支持 (如果有)
+      4. 验证时间性稳定性算法
+
+      输出: 详细的审查报告，包括:
+      - 实现完整性评分
+      - 缺失功能列表
+      - 与官方 SDK 对比
+      - 改进建议
+    assigned_to: general
+    verified_by: general
+    verify_prompt: |
+      独立验证 FSR2 实现的完整性:
+      1. 检查 FSR2Context.java 中的所有方法
+      2. 验证 fsr2_vulkan.cpp 的 Vulkan 函数调用
+      3. 检查质量模式配置完整性
+      4. 验证错误处理
+    timeout_ms: 300000
+
+  - id: fsr31-review
+    title: 'FSR3 (FSR 3.x / 3.1) 完整实现审查'
+    prompt: |
+      审查 FSR3 和 FSR3.1 (AMD FidelityFX Super Resolution 3) 的完整实现。
+
+      工作目录: C:\Users\34730\Desktop\framegeneration
+
+      审查要点:
+      1. JNI 接口: fsr3_*.cpp 系列文件 (40+ 个文件)
+      2. Java 绑定:
+         - FSR3Manager.java
+         - FSR3Context.java
+         - FSR3FrameGeneration.java
+         - FSR3Upscaler.java
+         - FSR3OfficialBackend.java
+      3. 核心功能:
+         - 帧生成 (Frame Generation)
+         - 光学流 (Optical Flow)
+         - 时间性累积
+         - 动态超分辨率
+         - 自动降级 (fsr_auto_degradation.cpp)
+      4. Vulkan 后端: fsr3_vulkan_*.cpp
+      5. OpenGL 后端: fsr3_gl_impl.cpp
+      6. Zero-Copy 同步: fsr3_zerocopy_impl.cpp, zero_copy_import.cpp
+      7. 异步计算管理: fsr3_async_compute_manager.cpp
+
+      验证方法:
+      1. 检查所有 JNI 函数导出完整性
+      2. 验证帧生成算法流程
+      3. 检查资源管理正确性
+      4. 验证同步机制 (fence, semaphore)
+      5. 检查错误处理和降级逻辑
+
+      输出: 详细的审查报告，包括:
+      - 实现完整性评分
+      - 核心算法验证
+      - 性能优化检查
+      - 潜在问题
+    assigned_to: general
+    verified_by: general
+    verify_prompt: |
+      独立验证 FSR3 实现的完整性:
+      1. 统计 fsr3_*.cpp 文件数量和关键函数
+      2. 检查 FSR3Manager.java 的初始化流程
+      3. 验证帧生成关键路径代码
+      4. 检查 zero_copy 同步实现
+      5. 验证错误处理完整性
+    timeout_ms: 300000
+
+  - id: fsr4-review
+    title: 'FSR4 (FSR 4.x) 完整实现审查'
+    prompt: |
+      审查 FSR4 (AMD FidelityFX Super Resolution 4 / FSR 4) 的完整实现。
+
+      工作目录: C:\Users\34730\Desktop\framegeneration
+
+      审查要点:
+      1. JNI 接口:
+         - fsr4/fsr4_jni.cpp
+         - fsr4/fsr4_context.cpp
+         - fsr4/fsr4_dispatch.cpp
+      2. Java 绑定:
+         - FSR4Manager.java
+         - FSR4Context.java
+         - HybridFSR4Manager.java
+         - FSR4AIModelLoader.java
+      3. 核心功能:
+         - ML (Machine Learning) 推理
+         - ONNX 模型加载: fsr4_onnx_inference.cpp
+         - AI 超分辨率
+         - 硬件检测: fsr4_hardware_detection.cpp
+      4. Vulkan 后端: fsr4/fsr4_vulkan_backend.cpp
+      5. ML 集成: fsr4_ml_impl.cpp, fsr4_ml_integration.cpp
+      6. 驱动接口: fsr4/driver/fsr4_driver_interface.cpp
+
+      验证方法:
+      1. 检查 ML 模型加载和推理流程
+      2. 验证 ONNX Runtime 集成
+      3. 检查 AI 加速支持
+      4. 验证硬件兼容性检测
+      5. 检查降级到 FSR3 的回退逻辑
+
+      输出: 详细的审查报告，包括:
+      - ML 实现完整性
+      - 模型加载流程
+      - 硬件支持检查
+      - 降级逻辑验证
+    assigned_to: general
+    verified_by: general
+    verify_prompt: |
+      独立验证 FSR4 实现的完整性:
+      1. 检查 fsr4_ml_integration.cpp 的 ML 流程
+      2. 验证 ONNX 模型加载器实现
+      3. 检查硬件检测逻辑
+      4. 验证降级到 FSR3 的条件
+      5. 检查 AI 推理性能优化
+    timeout_ms: 300000
+
+  - id: vulkan-hook-review
+    title: 'Vulkan 劫持实现审查'
+    prompt: |
+      审查 Vulkan 劫持和钩子 (Hook) 的完整实现。
+
+      工作目录: C:\Users\34730\Desktop\framegeneration
+
+      审查要点:
+      1. Vulkan 函数劫持:
+         - gl_vulkan_interop.cpp (OpenGL-Vulkan 互操作)
+         - vulkan_shared_image.cpp (共享图像)
+         - fsr3_vulkan_backend.cpp (FSR Vulkan 后端)
+      2. 设备和实例劫持:
+         - 查找 vkCreateInstance, vkGetDeviceProcAddr 等
+         - 验证函数指针替换逻辑
+      3. 队列和命令缓冲:
+         - 命令缓冲管理
+         - 队列族检测
+      4. 扩展函数劫持:
+         - VK_KHR_win32_surface
+         - VK_KHR_external_memory_win32
+         - VK_KHR_get_memory_requirements2
+
+      验证方法:
+      1. 搜索所有 vk* 函数指针获取
+      2. 检查函数劫持完整性
+      3. 验证设备创建链
+      4. 检查扩展启用状态
+
+      输出: 详细的审查报告，包括:
+      - 劫持完整性评分
+      - 关键函数覆盖检查
+      - 潜在稳定性问题
+      - 安全检查
+    assigned_to: general
+    verified_by: general
+    verify_prompt: |
+      独立验证 Vulkan 劫持实现的完整性:
+      1. 搜索所有 vkGetDeviceProcAddr 调用
+      2. 检查关键 Vulkan 函数指针获取
+      3. 验证设备创建劫持
+      4. 检查扩展启用状态
+      5. 评估劫持对性能的影响
+    timeout_ms: 300000
+
+  - id: opengl-hook-review
+    title: 'OpenGL 劫持实现审查'
+    prompt: |
+      审查 OpenGL 劫持和钩子 (Hook) 的完整实现。
+
+      工作目录: C:\Users\34730\Desktop\framegeneration
+
+      审查要点:
+      1. OpenGL 函数劫持:
+         - gl_hook_manager.cpp (钩子管理器)
+         - gl_pipeline_manager.cpp (管线管理)
+         - gl_shader_converter.cpp (着色器转换)
+         - gl_vulkan_texture_manager.cpp (纹理管理)
+      2. 扩展函数劫持:
+         - WGL (Windows OpenGL)
+         - GLX (Linux OpenGL)
+         - EGL (EGL 上下文)
+      3. 渲染状态劫持:
+         - 顶点数组对象 (VAO)
+         - 着色器程序
+         - 纹理单元
+      4. 与 Vulkan 互操作:
+         - 纹理共享
+         - 同步机制
+
+      验证方法:
+      1. 搜索所有 wglGetProcAddress 调用
+      2. 检查扩展函数加载
+      3. 验证状态保存/恢复
+      4. 检查互操作实现
+
+      输出: 详细的审查报告，包括:
+      - 劫持完整性评分
+      - 扩展函数覆盖
+      - 状态管理检查
+      - 互操作完整性
+    assigned_to: general
+    verified_by: general
+    verify_prompt: |
+      独立验证 OpenGL 劫持实现的完整性:
+      1. 搜索所有 wglGetProcAddress/glXGetProcAddress 调用
+      2. 检查关键 OpenGL 函数指针获取
+      3. 验证扩展启用状态
+      4. 检查纹理共享实现
+      5. 评估互操作性能
+    timeout_ms: 300000

@@ -1,0 +1,146 @@
+CompileFlags:
+  Compiler: "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe"
+  Add:
+    - -std=c++17
+    - -DVK_USE_PLATFORM_WIN32_KHR
+    - -DFFX_API
+    - -DFFX_FSR3UPSCALER
+    - -DUNICODE
+    - -D_UNICODE
+    - -D_DEBUG
+    - -D_CRT_SECURE_NO_WARNINGS
+    - -DNOMINMAX
+    - -fms-extensions
+    - -fms-compatibility
+    - --target=x86_64-pc-windows-msvc
+    - -Wno-unknown-warning-option
+    - -Isrc/main/cpp
+    - -Isrc/main/cpp/include
+    - -Isrc/main/cpp/fsr4
+    - -Isrc/main/cpp/official
+    - -Isrc/main/cpp/fidelityfx-official/include
+    - -Isrc/main/cpp/fidelityfx-official/include/FidelityFX/host
+    - -Isrc/main/cpp/fidelityfx-official/include/FidelityFX/host/backends/vk
+    - -Isrc/main/cpp/fidelityfx-official/include/FidelityFX/gpu
+    - -Iexternal/FidelityFX-SDK-2.1.1/sdk/include
+    - -Iamdsdk/amdsdk/FidelityFX-SDK-FSR4-SOURCE-CODE/Kits/FidelityFX/upscalers/fsr4/include/gpu
+    - -Iexternal/glm-1.0.1
+    - "-IC:/VulkanSDK/1.4.341.1/Include"
+    - "-IC:/Program Files/Java/jdk-17/include"
+    - "-IC:/Program Files/Java/jdk-17/include/win32"
+    - -isystem
+    - "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include"
+    - -isystem
+    - "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/atlmfc/include"
+    - -isystem
+    - "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt"
+    - -isystem
+    - "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um"
+    - -isystem
+    - "C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/shared"
+  Remove:
+    - -W*
+    - -mno-direct-extern-access
+
+Diagnostics:
+  Suppress:
+    - pp_file_not_found
+    - drv_unknown_argument
+    - "unknown type name.*FfxResource"
+    - "unknown type name.*FfxInterface"
+    - "unknown type name.*FfxFsr3UpscalerContext"
+    - "unknown type name.*FfxResourceStates"
+    - "unknown type name.*FfxSurfaceFormat"
+    - "unknown type name.*FfxFsr4ContextDescription"
+    - "unknown type name.*FfxFsr4DispatchDescription"
+    - "unknown type name.*FfxFsr4QualityMode"
+    - "use of undeclared identifier.*ffxFsr4"
+    - "no member named.*_Enable_if"
+    - "no member named.*_Container_proxy"
+    - "no type named.*int_type"
+    - "no type named.*pos_type"
+    - "builtin requires"
+    - "must be initialized by a constant expression"
+    - "no member named 'load'"
+    - "no member named 'store'"
+    - "is not a structure or union"
+    - "no template named.*in namespace 'std'"
+    - "no type named.*in namespace 'std'"
+    - "no member named 'size' in"
+    - "Unknown type name 'GLuint'"
+    - "Unknown type name 'GLint'"
+    - "No viable conversion from.*lambda.*to.*std::function"
+    - "use of undeclared identifier 'printf'"
+    - "use of undeclared identifier 'memset'"
+    - "use of undeclared identifier 'Sleep'"
+    - "use of undeclared identifier 'snprintf'"
+    - "no member named 'min' in namespace 'std'"
+    - "no member named 'max' in namespace 'std'"
+    - "no member named 'move' in namespace 'std'"
+    - "no member named 'string' in namespace 'std'"
+    - "no member named 'to_string' in namespace 'std'"
+    - "no member named 'lock_guard' in namespace 'std'"
+    - "no member named 'mutex' in namespace 'std'"
+    - "no member named 'thread' in namespace 'std'"
+    - "no member named 'chrono' in namespace 'std'"
+    - "no member named 'future' in namespace 'std'"
+    - "no member named 'terminate' in namespace 'std'"
+    - "no template named 'function' in namespace 'std'"
+    - "no template named 'unique_ptr' in namespace 'std'"
+    - "no template named 'vector' in namespace 'std'"
+    - "no template named 'future' in namespace 'std'"
+    - "Unknown type name 'uint32_t'"
+    - "Unknown type name 'uint64_t'"
+    - "Unknown type name 'uint8_t'"
+    - "Unknown type name 'int32_t'"
+    - "Unknown type name 'int64_t'"
+    - "Unknown type name 'va_list'"
+    - "Unknown type name 'VkPhysicalDevice'"
+    - "Unknown type name 'VkImageLayout'"
+    - "Unknown type name 'VkImage'"
+    - "Unknown type name 'VkMemoryPropertyFlags'"
+    - "Unknown type name 'GLenum'"
+    - "use of undeclared identifier 'GL_TEXTURE_2D'"
+    - "use of undeclared identifier 'GL_RGBA'"
+    - "use of undeclared identifier 'GL_UNSIGNED_BYTE'"
+    - "use of undeclared identifier 'GL_NO_ERROR'"
+    - "use of undeclared identifier 'GL_INVALID_ENUM'"
+    - "use of undeclared identifier 'GL_INVALID_VALUE'"
+    - "use of undeclared identifier 'GL_INVALID_OPERATION'"
+    - "use of undeclared identifier 'GL_OUT_OF_MEMORY'"
+    - "use of undeclared identifier 'glGetError'"
+    - "use of undeclared identifier 'VK_NULL_HANDLE'"
+    - "use of undeclared identifier 'VK_IMAGE_LAYOUT"
+    - "use of undeclared identifier 'JNIEXPORT'"
+    - "use of undeclared identifier 'std'"
+    - "Inline variables are a C\\+\\+17 extension"
+    - "Illegal initializer"
+    - "Unexpected type name.*expected expression"
+    - "Expected unqualified-id"
+    - "Expected ';' after top level declarator"
+    - "Expected ';' at end of declaration list"
+    - "Expected member name or ';' after declaration specifiers"
+    - "Expected '\\(' for function-style cast"
+    - "Statement requires expression of integer type"
+    - "No matching constructor for initialization"
+    - "Invalid use of non-static data member"
+    - "use of undeclared identifier 'tasks_'"
+    - "no member named 'completionPromise'"
+    - "use of undeclared identifier 'pendingTasks_'"
+    - "no member named 'readyCount'"
+    - "Format string is not a string literal"
+    - "Result of integer division used in a floating point context"
+    - "Included header.*is not used directly"
+    - "Pragma diagnostic pop could not pop"
+    - "Previous '#pragma pack' directive"
+
+If:
+  PathExclude:
+    - "fidelityfx-official/"
+    - "include/gpuperfapi/"
+
+InlayHints:
+  Enabled: No
+
+Index:
+  Background: Build

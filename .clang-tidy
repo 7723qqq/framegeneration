@@ -1,0 +1,137 @@
+# .clang-tidy - FrameGeneration Project Configuration
+# Version: 2.0 — Ultimate Strict Mode
+# Last Updated: 2026-05-22
+
+# 启用/禁用的检查项 — maximum coverage
+Checks: >
+    modernize-*,
+    performance-*,
+    portability-*,
+    bugprone-*,
+    clang-diagnostic-*,
+    readability-*,
+    cppcoreguidelines-*,
+    clang-analyzer-*,
+    google-*,
+    -modernize-use-trailing-return-type,
+    -modernize-avoid-c-arrays,
+    -cppcoreguidelines-avoid-magic-numbers,
+    -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+    -cppcoreguidelines-pro-bounds-constant-array-index,
+    -cppcoreguidelines-pro-type-reinterpret-cast,
+    -cppcoreguidelines-pro-type-union-access,
+    -cppcoreguidelines-avoid-c-arrays,
+    -readability-magic-numbers,
+    -readability-identifier-length,
+    -google-readability-todo,
+
+# 警告视为错误 — expanded to cover all critical categories
+WarningsAsErrors: >
+    bugprone-*,
+    performance-*,
+    clang-diagnostic-*,
+    clang-analyzer-*,
+    cppcoreguidelines-slicing,
+    cppcoreguidelines-pro-type-member-init,
+    modernize-use-nullptr,
+    modernize-use-override,
+    modernize-use-auto,
+    modernize-use-using,
+
+# 头文件过滤器
+HeaderFilterRegex: '.*\\.(h|hpp|cpp)$'
+
+# 格式样式
+FormatStyle: file
+
+# 检查配置文件
+CheckOptions:
+    # 性能检查
+    - key: performance-move-const-arg.CheckTriviallyCopyableMove
+      value: '1'
+    - key: performance-for-range-copy.WarnOnLargeCopy
+      value: '10'
+    - key: performance-inefficient-vector-operation.WarnOnSize
+      value: '1024'
+
+    # 可读性检查
+    - key: readability-identifier-naming.NamespaceCase
+      value: 'lower_case'
+    - key: readability-identifier-naming.ClassCase
+      value: 'PascalCase'
+    - key: readability-identifier-naming.FunctionCase
+      value: 'CamelCase'
+    - key: readability-identifier-naming.VariableCase
+      value: 'lower_case'
+    - key: readability-identifier-naming.ConstantCase
+      value: 'UPPER_CASE'
+    - key: readability-identifier-naming.MemberCase
+      value: 'lower_case_'
+    - key: readability-identifier-naming.PrivateMemberSuffix
+      value: '_'
+    - key: readability-function-size.LineThreshold
+      value: '200'
+    - key: readability-function-size.StatementThreshold
+      value: '400'
+    - key: readability-function-size.BranchThreshold
+      value: '50'
+
+    # 现代C++检查
+    - key: modernize-use-nullptr.WarnOnMissingInvalidNullptr
+      value: '1'
+    - key: modernize-use-override.AllowOverrideAndFinal
+      value: '1'
+    - key: modernize-use-transparent-functors.SafeBool
+      value: '1'
+
+    # bugprone检查
+    - key: bugprone-string-constructor.WarnOnLargeLength
+      value: '1024'
+    - key: bugprone-terminating-continue.CheckLastLoop
+      value: '1'
+    - key: bugprone-branch-clone.CheckLastLoop
+      value: '1'
+    - key: bugprone-narrowing-conversions.WarnOnFloatingPointNarrowing
+      value: '1'
+    - key: bugprone-easily-swappable-parameters.MinimumLength
+      value: '2'
+
+    # C++核心指南检查
+    - key: cppcoreguidelines-special-member-functions.AllowMissingMoveOperations
+      value: '1'
+    - key: cppcoreguidelines-pro-type-member-init.OnInitialization
+      value: '1'
+    - key: cppcoreguidelines-slicing.Arguments
+      value: '1'
+
+    # Clang静态分析器
+    - key: clang-analyzer-security.FloatLoopCounter
+      value: '1'
+    - key: clang-analyzer-security.insecureAPI.UncheckedReturn
+      value: '1'
+    - key: clang-analyzer-security.insecureAPI.getpw
+      value: '1'
+    - key: clang-analyzer-security.insecureAPI.mktemp
+      value: '1'
+    - key: clang-analyzer-security.insecureAPI.mkstemp
+      value: '1'
+    - key: clang-analyzer-security.insecureAPI.strcpy
+      value: '1'
+    - key: clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+      value: '1'
+
+    # JNI特定检查(禁用某些过于严格的检查)
+    - key: google-readability-namespace-comments.ShortNamespaceLines
+      value: '10'
+    - key: google-build-using-namespace.AllowStd
+      value: '1'
+
+# 排除的文件(第三方库和生成代码)
+ExcludeFiles:
+    - '.*/fidelityfx-official/.*'
+    - '.*/external/.*'
+    - '.*/核心文件/.*'
+    - '.*/generated/.*'
+    - '.*/build/.*'
+    - '.*/dist_native/.*'
+    - '.*/backup_.*'

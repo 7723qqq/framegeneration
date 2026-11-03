@@ -1,0 +1,150 @@
+#version 450
+
+// FSR3 Temporal Accumulation Compute Shader
+// Implements high-quality temporal anti-aliasing and detail reconstruction
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Input textures
+layout(binding = 0, rgba16f) uniform readonly image2D u_CurrentColor;
+layout(binding = 1, r32f) uniform readonly image2D u_CurrentDepth;
+layout(binding = 2, rg16f) uniform readonly image2D u_MotionVectors;
+layout(binding = 3, rgba16f) uniform readonly image2D u_HistoryColor;
+layout(binding = 4, r32f) uniform readonly image2D u_HistoryDepth;
+layout(binding = 5, r8) uniform readonly image2D u_ReactiveMask;
+
+// Output texture
+layout(binding = 6, rgba16f) uniform writeonly image2D u_Output;
+
+// Uniform parameters
+layout(std140, binding = 0) uniform Params {
+    vec2 u_RenderSize;
+    vec2 u_Jitter;
+    vec2 u_PrevJitter;
+    float u_DeltaTime;
+    int u_FrameIndex;
+    float u_BlendMin;
+    float u_BlendMax;
+    float u_LockThreshold;
+};
+
+const float LOCK_TRUST_DECAY = 0.1;
+const float LOCK_TRUST_GAIN = 0.05;
+const float LUMINANCE_WEIGHT_R = 0.2126;
+const float LUMINANCE_WEIGHT_G = 0.7152;
+const float LUMINANCE_WEIGHT_B = 0.0722;
+
+float computeLuminance(vec3 color) {
+    return dot(color, vec3(LUMINANCE_WEIGHT_R, LUMINANCE_WEIGHT_G, LUMINANCE_WEIGHT_B));
+}
+
+float linearizeDepth(float depth, float near, float far) {
+    if (depth >= 1.0) return far;
+    return (2.0 * near * far) / (far + near - (2.0 * depth - 1.0) * (far - near));
+}
+
+vec3 clampColor(vec3 color, vec3 minColor, vec3 maxColor) {
+    return clamp(color, minColor, maxColor);
+}
+
+void computeColorAABB(ivec2 pos, ivec2 size, vec3 centerColor, out vec3 minColor, out vec3 maxColor) {
+    minColor = vec3(1e10);
+    maxColor = vec3(-1e10);
+
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 neighborPos = pos + ivec2(dx, dy);
+            if (neighborPos.x >= 0 && neighborPos.x < size.x &&
+                neighborPos.y >= 0 && neighborPos.y < size.y) {
+                vec3 neighborColor = imageLoad(u_CurrentColor, neighborPos).rgb;
+                minColor = min(minColor, neighborColor);
+                maxColor = max(maxColor, neighborColor);
+            }
+        }
+    }
+
+    vec3 expansion = vec3(0.25);
+    minColor -= expansion;
+    maxColor += expansion;
+}
+
+vec4 bilinearSampleHistory(ivec2 basePos, vec2 frac, ivec2 size) {
+    ivec2 p00 = basePos;
+    ivec2 p10 = basePos + ivec2(1, 0);
+    ivec2 p01 = basePos + ivec2(0, 1);
+    ivec2 p11 = basePos + ivec2(1, 1);
+
+    p00 = clamp(p00, ivec2(0), size - 1);
+    p10 = clamp(p10, ivec2(0), size - 1);
+    p01 = clamp(p01, ivec2(0), size - 1);
+    p11 = clamp(p11, ivec2(0), size - 1);
+
+    vec4 v00 = imageLoad(u_HistoryColor, p00);
+    vec4 v10 = imageLoad(u_HistoryColor, p10);
+    vec4 v01 = imageLoad(u_HistoryColor, p01);
+    vec4 v11 = imageLoad(u_HistoryColor, p11);
+
+    vec4 top = mix(v00, v10, frac.x);
+    vec4 bottom = mix(v01, v11, frac.x);
+
+    return mix(top, bottom, frac.y);
+}
+
+void main() {
+    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(u_RenderSize);
+
+    if (pos.x >= size.x || pos.y >= size.y) {
+        return;
+    }
+
+    vec4 currentColor = imageLoad(u_CurrentColor, pos);
+    float currentDepth = imageLoad(u_CurrentDepth, pos).r;
+    vec2 motion = imageLoad(u_MotionVectors, pos).rg;
+    float reactive = imageLoad(u_ReactiveMask, pos).r;
+
+    vec2 prevUV = (vec2(pos) + 0.5) / vec2(size);
+    prevUV += motion;
+    prevUV += u_PrevJitter - u_Jitter;
+
+    if (prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0) {
+        imageStore(u_Output, pos, currentColor);
+        return;
+    }
+
+    vec2 prevPosFloat = prevUV * vec2(size) - 0.5;
+    ivec2 prevPosBase = ivec2(floor(prevPosFloat));
+    vec2 prevFrac = fract(prevPosFloat);
+
+    vec4 historyColor = bilinearSampleHistory(prevPosBase, prevFrac, size);
+    float historyDepth = imageLoad(u_HistoryDepth, pos).r;
+
+    float linCurrentDepth = linearizeDepth(currentDepth, 0.05, 1000.0);
+    float linHistoryDepth = linearizeDepth(historyDepth, 0.05, 1000.0);
+    float depthThreshold = 0.01 * linCurrentDepth;
+
+    bool disoccluded = abs(linCurrentDepth - linHistoryDepth) > depthThreshold &&
+                       linCurrentDepth < linHistoryDepth;
+
+    vec3 minColor, maxColor;
+    computeColorAABB(pos, size, currentColor.rgb, minColor, maxColor);
+
+    vec3 clampedHistory = clampColor(historyColor.rgb, minColor, maxColor);
+
+    float currentLum = computeLuminance(currentColor.rgb);
+    float historyLum = computeLuminance(clampedHistory);
+    float lumDiff = abs(currentLum - historyLum);
+
+    float blendFactor;
+    if (disoccluded || reactive > 0.5) {
+        blendFactor = u_BlendMin;
+    } else {
+        float lumBlend = min(1.0, lumDiff * 2.0);
+        blendFactor = mix(u_BlendMax, u_BlendMin, lumBlend);
+    }
+
+    vec3 outputColor = mix(currentColor.rgb, clampedHistory, blendFactor);
+    float outputAlpha = currentColor.a;
+
+    imageStore(u_Output, pos, vec4(outputColor, outputAlpha));
+}

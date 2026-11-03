@@ -1,0 +1,257 @@
+# Comprehensive Static Analysis CI — FrameGeneration Project
+# Version: 1.1 — Ultimate Strict Mode (Windows)
+# Last Updated: 2026-05-24
+#
+# This workflow runs ALL static analysis tools in parallel:
+#   - C++: clang-format, clang-tidy, CodeQL, PVS-Studio
+#   - Java: Error Prone, SpotBugs, Checkstyle, CodeQL
+#
+# The pipeline gates on: any ERROR-level finding blocks merge.
+# WARN-level findings are reported but do not block.
+
+name: "Static Analysis — Ultimate Strict Mode"
+
+on:
+  push:
+    branches: [ main, develop, master ]
+    paths:
+      - 'src/main/cpp/**'
+      - 'src/main/java/**'
+      - 'CMakeLists.txt'
+      - 'build.gradle'
+      - '.clang-tidy'
+      - '.clang-format'
+      - 'config/**'
+
+  pull_request:
+    branches: [ main, develop, master ]
+
+  workflow_dispatch:
+
+  schedule:
+    # Full analysis every Sunday at 3 AM UTC
+    - cron: '0 3 * * 0'
+
+jobs:
+  # ===========================================================================
+  # C++ Format Check
+  # ===========================================================================
+  cpp-format:
+    name: "C++ Format (clang-format)"
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Check C++ formatting
+        shell: pwsh
+        run: |
+          $errors = 0
+          $files = Get-ChildItem -Path src/main/cpp -Filter "*.cpp" -Recurse -File |
+            Where-Object { $_.FullName -notmatch '(fidelityfx-official|external|build|dist_native|backup_)' }
+          $headers = Get-ChildItem -Path src/main/cpp -Filter "*.h" -Recurse -File |
+            Where-Object { $_.FullName -notmatch '(fidelityfx-official|external|build|dist_native|backup_)' }
+          $allFiles = $files + $headers
+          foreach ($f in $allFiles) {
+            $result = & clang-format --dry-run --Werror $f.FullName 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "FORMAT ERROR: $($f.FullName)"
+              $errors++
+            }
+          }
+          if ($errors -gt 0) { exit $errors }
+
+  # ===========================================================================
+  # C++ Clang-Tidy Analysis
+  # ===========================================================================
+  cpp-clang-tidy:
+    name: "C++ Static Analysis (clang-tidy)"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs: cpp-format
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure CMake
+        run: |
+          cd src/main/cpp
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Run clang-tidy
+        shell: pwsh
+        run: |
+          cd src/main/cpp
+          $key_files = @(
+            "fsr3_interface_impl.cpp",
+            "fsr3_resource_manager.cpp",
+            "vulkan_resource_manager.cpp",
+            "fsr3_zerocopy_impl.cpp",
+            "fsr_jni_impl.cpp",
+            "zero_copy_import.cpp"
+          )
+          foreach ($f in $key_files) {
+            if (Test-Path $f) {
+              Write-Host "Analyzing $f..."
+              clang-tidy -p build $f --warnings-as-errors='*' 2>&1
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
+
+  # ===========================================================================
+  # C++ CodeQL Analysis
+  # ===========================================================================
+  cpp-codeql:
+    name: "C++ CodeQL Deep Analysis"
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          queries: security-extended,security-and-quality
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build C++
+        run: |
+          cd src/main/cpp
+          cmake -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:c-cpp"
+
+  # ===========================================================================
+  # Java Error Prone + Checkstyle
+  # ===========================================================================
+  java-errorprone:
+    name: "Java Error Prone + Checkstyle"
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Run Error Prone + Checkstyle
+        run: |
+          .\gradlew.bat compileJava checkstyleMain --no-daemon
+
+      - name: Upload Checkstyle report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checkstyle-report
+          path: build/reports/checkstyle/
+
+  # ===========================================================================
+  # Java SpotBugs + CodeQL
+  # ===========================================================================
+  java-spotbugs:
+    name: "Java SpotBugs + CodeQL"
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: java
+          queries: security-extended,security-and-quality
+
+      - name: Build Java
+        run: |
+          .\gradlew.bat compileJava --no-daemon
+
+      - name: Run SpotBugs
+        run: |
+          .\gradlew.bat spotbugsMain --no-daemon
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:java"
+
+      - name: Upload SpotBugs report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spotbugs-report
+          path: build/reports/spotbugs/
+
+  # ===========================================================================
+  # Summary Gate — All checks must pass
+  # ===========================================================================
+  analysis-gate:
+    name: "Analysis Gate — All Checks Pass"
+    runs-on: windows-latest
+    timeout-minutes: 5
+    needs: [cpp-format, cpp-clang-tidy, cpp-codeql, java-errorprone, java-spotbugs]
+    if: always()
+
+    steps:
+      - name: Check all jobs passed
+        shell: pwsh
+        run: |
+          Write-Host "C++ Format:      ${{ needs.cpp-format.result }}"
+          Write-Host "C++ Clang-Tidy:  ${{ needs.cpp-clang-tidy.result }}"
+          Write-Host "C++ CodeQL:      ${{ needs.cpp-codeql.result }}"
+          Write-Host "Java ErrorProne:  ${{ needs.java-errorprone.result }}"
+          Write-Host "Java SpotBugs:    ${{ needs.java-spotbugs.result }}"
+          Write-Host ""
+
+          $results = @(
+            "${{ needs.cpp-format.result }}",
+            "${{ needs.cpp-clang-tidy.result }}",
+            "${{ needs.cpp-codeql.result }}",
+            "${{ needs.java-errorprone.result }}",
+            "${{ needs.java-spotbugs.result }}"
+          )
+          if ($results -contains "failure") {
+            Write-Host "::error::One or more analysis gates FAILED — merge blocked"
+            exit 1
+          }
+
+          Write-Host "All analysis gates PASSED — code quality verified"

@@ -1,0 +1,144 @@
+#version 450
+
+// FSR3 Depth-Aware Upsampling Compute Shader
+// Depth-aware upsampling algorithm
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Input textures
+layout(set = 0, binding = 0) uniform sampler2D color_texture;
+layout(set = 0, binding = 1) uniform sampler2D depth_texture;
+layout(set = 0, binding = 2) uniform sampler2D motion_vectors;
+layout(set = 0, binding = 3) uniform sampler2D history_color;
+
+// Output texture
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D output_color;
+
+// Configuration parameters
+layout(push_constant) uniform PushConstants {
+    vec2 input_size;
+    vec2 output_size;
+    float depth_scale;
+    float depth_threshold;
+    float motion_scale;
+    float temporal_weight;
+    int frame_index;
+} pc;
+
+// Depth-aware weight calculation
+float calculateDepthWeight(float depth, vec2 uv) {
+    vec2 texel_size = 1.0 / pc.input_size;
+
+    float depth_center = depth;
+    float depth_left = texture(depth_texture, uv + vec2(-texel_size.x, 0.0)).r;
+    float depth_right = texture(depth_texture, uv + vec2(texel_size.x, 0.0)).r;
+    float depth_top = texture(depth_texture, uv + vec2(0.0, -texel_size.y)).r;
+    float depth_bottom = texture(depth_texture, uv + vec2(0.0, texel_size.y)).r;
+
+    float grad_x = abs(depth_right - depth_left);
+    float grad_y = abs(depth_bottom - depth_top);
+    float gradient = sqrt(grad_x * grad_x + grad_y * grad_y);
+
+    if (gradient > pc.depth_threshold) {
+        return 0.5;
+    }
+
+    float depth_similarity = 1.0 - min(gradient * pc.depth_scale, 1.0);
+    return depth_similarity;
+}
+
+// Motion vector aware weight calculation
+float calculateMotionWeight(vec2 motion, vec2 uv) {
+    float motion_magnitude = length(motion);
+
+    float motion_strength = 1.0 - min(motion_magnitude * pc.motion_scale, 1.0);
+
+    vec2 texel_size = 1.0 / pc.input_size;
+    vec2 motion_left = texture(motion_vectors, uv + vec2(-texel_size.x, 0.0)).rg;
+    vec2 motion_right = texture(motion_vectors, uv + vec2(texel_size.x, 0.0)).rg;
+    vec2 motion_top = texture(motion_vectors, uv + vec2(0.0, -texel_size.y)).rg;
+    vec2 motion_bottom = texture(motion_vectors, uv + vec2(0.0, texel_size.y)).rg;
+
+    float dot_left = dot(normalize(motion), normalize(motion_left));
+    float dot_right = dot(normalize(motion), normalize(motion_right));
+    float dot_top = dot(normalize(motion), normalize(motion_top));
+    float dot_bottom = dot(normalize(motion), normalize(motion_bottom));
+
+    float direction_consistency = (dot_left + dot_right + dot_top + dot_bottom) / 4.0;
+    direction_consistency = max(0.0, direction_consistency);
+
+    return motion_strength * direction_consistency;
+}
+
+// Depth-aware upsampling
+vec4 depthAwareUpsample(vec2 output_uv) {
+    vec2 input_uv = output_uv * pc.input_size / pc.output_size;
+
+    vec4 color = texture(color_texture, input_uv);
+    float depth = texture(depth_texture, input_uv).r;
+    vec2 motion = texture(motion_vectors, input_uv).rg;
+
+    float depth_weight = calculateDepthWeight(depth, input_uv);
+    float motion_weight = calculateMotionWeight(motion, input_uv);
+
+    float combined_weight = depth_weight * motion_weight;
+
+    vec2 reprojected_uv = input_uv - motion;
+    vec4 history_color = texture(history_color, reprojected_uv);
+
+    float temporal_blend = pc.temporal_weight * combined_weight;
+    vec4 temporal_color = mix(color, history_color, temporal_blend);
+
+    vec2 texel_size = 1.0 / pc.input_size;
+    vec4 color_left = texture(color_texture, input_uv + vec2(-texel_size.x, 0.0));
+    vec4 color_right = texture(color_texture, input_uv + vec2(texel_size.x, 0.0));
+    vec4 color_top = texture(color_texture, input_uv + vec2(0.0, -texel_size.y));
+    vec4 color_bottom = texture(color_texture, input_uv + vec2(0.0, texel_size.y));
+
+    vec4 edge_enhanced = temporal_color * 2.0 - (color_left + color_right + color_top + color_bottom) * 0.25;
+    edge_enhanced = mix(temporal_color, edge_enhanced, combined_weight * 0.3);
+
+    return edge_enhanced;
+}
+
+// Adaptive sharpening
+vec4 adaptiveSharpen(vec4 color, vec2 uv) {
+    vec2 texel_size = 1.0 / pc.output_size;
+
+    vec4 n = texture(color_texture, uv + vec2(0.0, -texel_size.y));
+    vec4 s = texture(color_texture, uv + vec2(0.0, texel_size.y));
+    vec4 e = texture(color_texture, uv + vec2(texel_size.x, 0.0));
+    vec4 w = texture(color_texture, uv + vec2(-texel_size.x, 0.0));
+    vec4 ne = texture(color_texture, uv + vec2(texel_size.x, -texel_size.y));
+    vec4 nw = texture(color_texture, uv + vec2(-texel_size.x, -texel_size.y));
+    vec4 se = texture(color_texture, uv + vec2(texel_size.x, texel_size.y));
+    vec4 sw = texture(color_texture, uv + vec2(-texel_size.x, texel_size.y));
+
+    vec4 min_color = min(min(min(n, s), min(e, w)), min(min(ne, nw), min(se, sw)));
+    vec4 max_color = max(max(max(n, s), max(e, w)), max(max(ne, nw), max(se, sw)));
+    vec4 contrast = max_color - min_color;
+
+    float sharpness = length(contrast.rgb) * 2.0;
+    sharpness = clamp(sharpness, 0.0, 1.0);
+
+    vec4 sharpened = color * 5.0 - (n + s + e + w) * 1.0;
+    sharpened = mix(color, sharpened, sharpness);
+
+    return sharpened;
+}
+
+void main() {
+    ivec2 output_coord = ivec2(gl_GlobalInvocationID.xy);
+
+    if (output_coord.x >= pc.output_size.x || output_coord.y >= pc.output_size.y) {
+        return;
+    }
+
+    vec2 output_uv = (vec2(output_coord) + 0.5) / pc.output_size;
+
+    vec4 upsampled_color = depthAwareUpsample(output_uv);
+
+    vec4 sharpened_color = adaptiveSharpen(upsampled_color, output_uv);
+
+    imageStore(output_color, output_coord, sharpened_color);
+}

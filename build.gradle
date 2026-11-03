@@ -1,0 +1,350 @@
+import org.gradle.api.JavaVersion
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        maven { url = 'https://repo.spongepowered.org/maven' }
+        mavenCentral()
+    }
+    dependencies {
+        // 使用固定版本，避免自动升级导致的不兼容
+        classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '6.0.24'
+        classpath 'org.spongepowered:mixingradle:0.7.38'
+    }
+}
+
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.ltgt.errorprone' version '3.1.0'
+}
+
+apply plugin: 'net.minecraftforge.gradle'
+apply plugin: 'org.spongepowered.mixin'
+apply plugin: 'eclipse'
+apply plugin: 'idea'
+apply plugin: 'maven-publish'
+
+version = project.mod_version
+group = project.mod_group_id
+archivesBaseName = project.mod_id
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: project.mapping_channel, version: project.mapping_version
+
+    runs {
+        client {
+            workingDirectory project.file('run')
+            ideaModule project.name + '.main'
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', 'build/mixin-refmap.json'
+            arg '-mixin.config=mixins.framegeneration.json'
+            arg '-mixin.config=framegeneration.mixins.json'
+            mods {
+                framegeneration {
+                    source sourceSets.main
+                }
+            }
+        }
+        server {
+            workingDirectory project.file('run')
+            ideaModule project.name + '.main'
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+            mods {
+                framegeneration {
+                    source sourceSets.main
+                }
+            }
+        }
+    }
+}
+
+mixin {
+    add sourceSets.main, "framegeneration.refmap.json"
+    config "mixins.framegeneration.json"
+    config "framegeneration.mixins.json"
+    debug.exportFilter = project.hasProperty('mixinDebug') ? '.*' : ''
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['src/main/java']
+        }
+        resources {
+            srcDirs = ['src/main/resources']
+        }
+    }
+    test {
+        java {
+            srcDirs = ['src/test/java']
+        }
+        resources {
+            srcDirs = ['src/test/resources']
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.minecraftforge.net/' }
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:' + project.minecraft_version + '-' + project.forge_version
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    implementation 'org.spongepowered:mixin:0.8.5'
+
+    // Error Prone - compile-time static analysis for common Java mistakes
+    // Guava forced to 33.4.0 via resolution strategy for compatibility
+    errorprone 'com.google.errorprone:error_prone_core:2.28.0'
+
+    // SLF4J to Log4j2 bridge for unified logging
+    implementation 'org.apache.logging.log4j:log4j-slf4j-impl:2.20.0'
+
+    compileOnly 'org.junit.jupiter:junit-jupiter-api:5.9.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.9.2'
+    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.9.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter-params:5.9.2'
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events "passed", "skipped", "failed"
+        showStandardStreams = true
+    }
+    doFirst {
+        def nativeDir = file("${projectDir}/src/main/cpp/dist_native")
+        if (nativeDir.exists()) {
+            jvmArgs "-Djava.library.path=${nativeDir.absolutePath}"
+        }
+    }
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            artifactId = archivesBaseName
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url = 'file://' + projectDir + '/maven'
+        }
+    }
+}
+
+// Java 编译任务 - 在构建评估完成后配置
+afterEvaluate {
+    tasks.named('compileJava', JavaCompile).configure {
+        options.encoding = 'UTF-8'
+        options.compilerArgs << '-parameters'
+
+        // Error Prone: 禁用 - ForgeGradle 6.0.24 的类加载器隔离导致 Guava 版本无法覆盖
+        // Error Prone 2.28.0 需要 Guava 32+ 的 buildOrThrow()，但 ForgeGradle 内部锁定 Guava 31.1
+        // 解决方案: 升级到 ForgeGradle 7+ 或使用独立 Error Prone 任务
+        options.errorprone {
+            enabled = false
+        }
+
+        // 原生库构建为可选依赖：有预编译 DLL 时可跳过
+        // 使用 -PskipNative=true 跳过原生构建
+        if (!project.hasProperty('skipNative')) {
+            dependsOn buildNative
+        }
+
+        doFirst {
+            // 检查 CMake 是否可用
+            def cmakeCheck = new ByteArrayOutputStream()
+            try {
+                exec {
+                    commandLine 'cmake', '--version'
+                    standardOutput = cmakeCheck
+                    errorOutput = new ByteArrayOutputStream()
+                    ignoreExitValue = true
+                }
+                logger.info("CMake 可用：${cmakeCheck.toString().readLines().first()}")
+            } catch (Exception e) {
+                logger.warn("CMake 不可用，跳过原生库构建：${e.message}")
+            }
+        }
+    }
+}
+
+tasks.withType(Jar) {
+    from('src/main/resources') {
+        include '**/*'
+    }
+    duplicatesStrategy = 'exclude'
+
+    manifest {
+        attributes(
+            'Built-By': 'FSR3 Mod',
+            'Build-Time': new Date().format('yyyy-MM-dd HH:mm:ss'),
+            'Implementation-Title': 'FSR3 Mod',
+            'Implementation-Version': project.version,
+            'Implementation-Vendor': 'FSR3 Team',
+            'MixinConfigs': 'mixins.framegeneration.json,framegeneration.mixins.json'
+        )
+    }
+}
+
+// 原生库复制任务 - 统一使用 native 目录
+tasks.register('copyNativeLibs', Copy) {
+    group 'build'
+    description 'Copy native libraries to resources'
+
+    // 从 CMake 构建目录复制（主要目录）
+    from('src/main/cpp/dist_native') {
+        include '*.dll'
+        include '*.so'
+        include '*.dylib'
+    }
+    // 备用目录
+    from('src/main/cpp/build/Release') {
+        include '*.dll'
+        include '*.so'
+        include '*.dylib'
+    }
+    into 'src/main/resources/native/windows/x64'
+
+    // 如果源目录存在就执行
+    onlyIf {
+        file('src/main/cpp/dist_native').exists() || file('src/main/cpp/build/Release').exists()
+    }
+}
+
+// 复制AMD依赖库任务 - 统一使用native目录
+tasks.register('copyAMDLibs', Copy) {
+    group 'build'
+    description 'Copy AMD FidelityFX libraries to resources'
+
+    from('src/main/native/lib') {
+        include '*.dll'
+        include '*.so'
+        include '*.dylib'
+    }
+    into 'src/main/resources/native/windows/x64'
+
+    onlyIf {
+        file('src/main/native/lib').exists()
+    }
+}
+
+// 构建前确保资源目录存在 - 统一使用native目录
+tasks.register('createResourcesDirs') {
+    group 'build'
+    description 'Create resources directories'
+
+    doLast {
+        file('src/main/resources/native/windows/x64').mkdirs()
+        file('src/main/resources/native/linux/x64').mkdirs()
+        file('src/main/resources/native/macos').mkdirs()
+    }
+}
+
+// CMake 构建任务 - 弹性检测可用的 VS 版本
+tasks.register('buildNative', Exec) {
+    group 'build'
+    description 'Build native C++ library using CMake'
+
+    doFirst {
+        file('src/main/cpp/build').mkdirs()
+
+        // P2-04 Fix: Cache the detected VS selection to avoid repeated probing each build
+        def vsCacheFile = file('build/.vs_cache')
+        def selectedVS = null
+
+        // Read from cache if fresh (less than 24 hours old)
+        if (vsCacheFile.exists() && (System.currentTimeMillis() - vsCacheFile.lastModified()) < 86400000) {
+            try {
+                def cachedVS = vsCacheFile.text.trim()
+                if (cachedVS) {
+                    selectedVS = cachedVS
+                    logger.info("Using cached Visual Studio selection: ${selectedVS}")
+                }
+            } catch (Exception e) {
+                logger.debug("VS cache read failed, re-probing: ${e.message}")
+            }
+        }
+
+        // If no cache, probe for available VS versions
+        if (!selectedVS) {
+            def vsVersions = [
+                ["Visual Studio 17 2022", "vs2022"]
+            ]
+
+            for (vs in vsVersions) {
+                def probeDir = file('.vs_probe_temp')
+                probeDir.mkdirs()
+                def probeOutput = new ByteArrayOutputStream()
+                try {
+                    def probeResult = exec {
+                        commandLine 'cmake', '-G', vs[0], '-A', 'x64', '..'
+                        workingDir probeDir
+                        standardOutput = probeOutput
+                        errorOutput = new ByteArrayOutputStream()
+                        ignoreExitValue = true
+                    }
+
+                    if (probeResult.exitValue == 0) {
+                        selectedVS = vs[0]
+                        // P2-04: Save result for next build
+                        vsCacheFile.parentFile.mkdirs()
+                        vsCacheFile.text = selectedVS
+                        logger.lifecycle("Detected and cached Visual Studio: ${selectedVS}")
+                        break
+                    }
+                } catch (Exception e) {
+                    logger.debug("VS ${vs[0]} probe failed: ${e.message}")
+                } finally {
+                    project.delete(probeDir)
+                }
+            }
+        }
+
+        if (!selectedVS) {
+            logger.warn("未找到可用的 Visual Studio 版本，跳过原生库构建。已有的 DLL 将被使用。")
+            commandLine 'cmd', '/c', 'echo Skipping native build - no Visual Studio found'
+            return
+        }
+
+        // 使用检测到的版本
+        commandLine 'cmd', '/c',
+            "cmake .. -G \"${selectedVS}\" -A x64 && cmake --build . --config Release"
+    }
+
+    workingDir 'src/main/cpp/build'
+
+    onlyIf {
+        file('src/main/cpp/CMakeLists.txt').exists()
+    }
+}
+
+// 确保 native 库在打包前被正确包含
+processResources {
+    // 设置重复处理策略
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    // 复制整个 resources 目录（包括 native 子目录）
+    from('src/main/resources') {
+        include '**/*'
+    }
+}
+
+// 确保在 processResources 之前执行 copyNativeLibs 和 copyAMDLibs 任务
+processResources.dependsOn createResourcesDirs, copyNativeLibs, copyAMDLibs
+
+// 确保 jar 任务依赖于 processResources
+jar {
+    dependsOn processResources
+}

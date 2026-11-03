@@ -1,0 +1,18 @@
+FSR3 Mod SDK Manifest
+Build Time: 2026-03-15 12:00:00
+
+SDK Version: AMD FidelityFX SDK 2.2.0
+Vulkan Backend: Based on SDK 2.2.0
+
+Included Files:
+  - amd_acs_x64.dll (125,952 bytes)
+  - amd_ags_x64.dll (179,408 bytes)
+  - amd_fidelityfx_dx12.dll (6,664,192 bytes)
+  - amd_fidelityfx_framegeneration_dx12.dll (38,245,640 bytes)
+  - amd_fidelityfx_loader_dx12.dll (25,864 bytes)
+  - amd_fidelityfx_upscaler_dx12.dll (22,348,552 bytes)
+  - amd_fidelityfx_vk.dll (9,320,960 bytes)
+  - fsr3jni.dll (253,440 bytes)
+
+Note: All DLL files are from AMD FidelityFX SDK 2.2.0
+Licensed under AMD FSR SDK MIT License

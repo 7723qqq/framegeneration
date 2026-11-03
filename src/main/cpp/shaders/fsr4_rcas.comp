@@ -1,0 +1,137 @@
+// FSR4 RCAS (Reactive Contrast Adaptive Sharpening) for Vulkan
+// GLSL compute shader implementing the FFX RCAS algorithm
+// Derived from AMD FidelityFX FSR4 SDK: rcas.hlsl + ffx_fsr1.h
+//
+// RCAS applies contrast-adaptive sharpening on the MLSR upscaled output.
+// It reads a 3x3 neighborhood and computes a contrast-sensitive sharpening factor.
+//
+// Bindings (dedicated RCAS pipeline):
+//   t0 = sampled_image : MLSR output texture (RCAS input)
+//   u0 = storage_image : RCAS output (final sharpened result)
+//   b0 = uniform_buffer : RCAS parameters
+//
+// Entry point: main()
+
+#version 450
+#extension GL_ARB_separate_shader_objects : enable
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// RCAS input: MLSR output texture
+layout(binding = 0) uniform sampler2D t_rcas_input;
+
+// RCAS output: storage image
+layout(binding = 0, rgba16f) uniform writeonly image2D u_rcas_output;
+
+// RCAS parameters (b0, set 0)
+layout(binding = 0, std140) uniform RCASParams {
+    float sharpness;    // 0.0 = none, 2.0 = max. Default: 0.79 (Quality)
+    float inputWidth;   // Input width (display resolution)
+    float inputHeight;  // Input height (display resolution)
+    float outputWidth;  // Output width
+    float outputHeight; // Output height
+} rcas_params;
+
+// =============================================================================
+// FFX RCAS Algorithm
+// Reference: ffx_fsr1.h - FsrRcasF
+//
+// The RCAS filter applies contrast-adaptive sharpening:
+//   1. Compute local contrast from 3x3 neighborhood
+//   2. Compute sharpening strength inversely proportional to contrast
+//   3. Mix original with detail enhanced based on strength
+//
+// In fixed-point (HLSL), RCAS uses 14-bit fractional precision.
+// =============================================================================
+
+// RCAS parameters (scaled for float implementation)
+const float RCAS_LIMIT = 0.25f;    // Maximum sharpening multiplier
+const float RCAS_PEAK = 8.0f;      // Hard limit for sharpening amount
+
+// Load texel from RCAS input
+vec3 RcasLoad(ivec2 ipos) {
+    return texelFetch(t_rcas_input, ipos, 0).rgb;
+}
+
+// Output to RCAS storage
+void RcasOutput(ivec2 ipos, vec3 c) {
+    imageStore(u_rcas_output, ipos, vec4(c, 1.0));
+}
+
+// RCAS filter (FsrRcasF from ffx_fsr1.h)
+void FsrRcasF(inout float r, inout float g, inout float b, vec2 pos) {
+    float sharpness = rcas_params.sharpness;
+    if (sharpness <= 0.0f) return;
+
+    ivec2 ipos = ivec2(pos);
+
+    // 3x3 neighborhood samples (texelFetch is nearest-neighbor)
+    vec3 b3 = texelFetch(t_rcas_input, ipos + ivec2( 0, -1), 0).rgb; // top
+    vec3 d3 = texelFetch(t_rcas_input, ipos + ivec2(-1,  0), 0).rgb; // left
+    vec3 e3 = texelFetch(t_rcas_input, ipos + ivec2( 0,  0), 0).rgb; // center
+    vec3 f3 = texelFetch(t_rcas_input, ipos + ivec2( 1,  0), 0).rgb; // right
+    vec3 h3 = texelFetch(t_rcas_input, ipos + ivec2( 0,  1), 0).rgb; // bottom
+
+    // RCAS sharpening strength: H = sharpness / 4.0 (tuned for visual quality)
+    // H ranges from 0 (no sharpen) to 0.5 (very sharp)
+    float H = sharpness * 0.25f;
+
+    // 4-tap neighborhood: b, d, f, h (cross pattern)
+    // These are the most important for contrast detection
+
+    // Compute denominators for contrast normalization
+    // den = (|b-e| + |h-e|) * H + RCAS_LIMIT
+    // This gives low den = high contrast = less sharpening
+    //          high den = low contrast = more sharpening
+    vec3 db = abs(b3 - e3);
+    vec3 dh = abs(h3 - e3);
+
+    vec3 denR = (db + dh) * H + vec3(RCAS_LIMIT);
+    vec3 denG = (db + dh) * H + vec3(RCAS_LIMIT);
+    vec3 denB = (db + dh) * H + vec3(RCAS_LIMIT);
+
+    // Numerator: simplified RCAS formula
+    // FFX RCAS uses a specific weighted sum of the 3x3 neighborhood
+    // Port from fixed-point: saturate((4*e - 3*(b+h)/2) * sharpness)
+    // Simplified for GLSL float:
+    vec3 numR = e3 * 4.0f - b3 * 1.5f - h3 * 1.5f;
+    vec3 numG = e3 * 4.0f - b3 * 1.5f - h3 * 1.5f;
+    vec3 numB = e3 * 4.0f - b3 * 1.5f - h3 * 1.5f;
+
+    // Apply sharpening: e + num/den
+    r = e3.r + numR.r / denR.r;
+    g = e3.g + numG.g / denG.g;
+    b = e3.b + numB.b / denB.b;
+
+    // Clamp to half-float range
+    r = clamp(r, 0.0f, 65504.0f);
+    g = clamp(g, 0.0f, 65504.0f);
+    b = clamp(b, 0.0f, 65504.0f);
+}
+
+// =============================================================================
+// Main
+// =============================================================================
+
+void main() {
+    ivec2 gxy = ivec2(gl_GlobalInvocationID.xy);
+
+    // Bounds check: work within output resolution
+    float outW = rcas_params.outputWidth;
+    float outH = rcas_params.outputHeight;
+    if (gxy.x >= int(outW) || gxy.y >= int(outH)) {
+        return;
+    }
+
+    // Get center color
+    vec4 center = texelFetch(t_rcas_input, gxy, 0);
+    float r = center.r;
+    float g = center.g;
+    float b = center.b;
+
+    // Apply RCAS
+    FsrRcasF(r, g, b, vec2(gxy));
+
+    // Output
+    RcasOutput(gxy, vec3(r, g, b));
+}

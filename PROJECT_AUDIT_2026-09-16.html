@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FrameGeneration 项目审查报告</title>
+<style>
+  :root{
+    --bg:#f7f8fa; --panel:#ffffff; --border:#e3e6ec; --text:#1c2028;
+    --muted:#5f6875; --dim:#8b94a3;
+    --p0:#c0392b; --p0bg:#fdf1ef;
+    --p1:#c77d1a; --p1bg:#fdf7ec;
+    --p2:#3a6ea5; --p2bg:#eef4fa;
+    --ok:#1e7a4d; --okbg:#eef8f2;
+    --code:#f2f4f7;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:40px 24px 72px;
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14.5px; line-height:1.7;
+  }
+  .wrap{max-width:1000px;margin:0 auto}
+  header{margin-bottom:32px}
+  h1{font-size:27px;margin:0 0 10px;letter-spacing:-.3px}
+  .sub{color:var(--muted);font-size:13.5px}
+  .sub b{color:var(--text);font-weight:600}
+  .verdict{
+    background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--p0);
+    border-radius:8px;padding:18px 22px;margin:24px 0 32px;
+  }
+  .verdict h2{margin:0 0 8px;font-size:15px;color:var(--p0)}
+  .verdict p{margin:0;font-size:14.5px}
+  h2.sec{
+    font-size:17px;margin:42px 0 6px;padding-bottom:9px;
+    border-bottom:2px solid var(--border);
+  }
+  h2.sec .cnt{
+    font-size:12px;font-weight:600;color:#fff;background:var(--dim);
+    border-radius:10px;padding:2px 9px;margin-left:9px;vertical-align:2px;
+  }
+  h2.sec.p0 .cnt{background:var(--p0)}
+  h2.sec.p1 .cnt{background:var(--p1)}
+  h2.sec.p2 .cnt{background:var(--p2)}
+  h2.sec.ok .cnt{background:var(--ok)}
+  .sec-note{color:var(--muted);font-size:13px;margin:5px 0 18px}
+  .item{
+    background:var(--panel);border:1px solid var(--border);border-radius:8px;
+    padding:16px 20px;margin-bottom:13px;
+  }
+  .item.p0{border-left:4px solid var(--p0)}
+  .item.p1{border-left:4px solid var(--p1)}
+  .item.p2{border-left:4px solid var(--p2)}
+  .item.ok{border-left:4px solid var(--ok)}
+  .item h3{margin:0 0 9px;font-size:15px;line-height:1.5}
+  .item p{margin:0 0 10px}
+  .item p:last-child{margin-bottom:0}
+  code{
+    background:var(--code);border-radius:4px;padding:1.5px 6px;
+    font-family:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+    font-size:12.5px;color:#2b3445;
+  }
+  .ev{
+    background:var(--code);border-radius:6px;padding:11px 14px;margin:9px 0;
+    font-family:"Cascadia Mono",Consolas,monospace;font-size:12.5px;
+    color:#2b3445;white-space:pre-wrap;word-break:break-all;line-height:1.65;
+  }
+  .tag{
+    display:inline-block;font-size:11.5px;font-weight:600;border-radius:4px;
+    padding:2px 8px;margin-right:7px;vertical-align:1px;
+  }
+  .tag.p0{background:var(--p0bg);color:var(--p0)}
+  .tag.p1{background:var(--p1bg);color:var(--p1)}
+  .tag.p2{background:var(--p2bg);color:var(--p2)}
+  .tag.ok{background:var(--okbg);color:var(--ok)}
+  .tag.v{background:#eef0f4;color:var(--muted)}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--border)}
+  th{background:#fafbfc;font-weight:600;color:var(--muted);font-size:12.5px}
+  td b{font-weight:600}
+  .bad{color:var(--p0);font-weight:600}
+  .warn{color:var(--p1);font-weight:600}
+  .good{color:var(--ok);font-weight:600}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:12px;margin:20px 0 8px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px 16px}
+  .card .n{font-size:22px;font-weight:650;letter-spacing:-.5px}
+  .card .l{font-size:12px;color:var(--muted);margin-top:3px}
+  ol.act{margin:10px 0 0;padding-left:22px}
+  ol.act li{margin-bottom:9px}
+  footer{margin-top:48px;padding-top:20px;border-top:1px solid var(--border);color:var(--dim);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>FrameGeneration 项目审查报告</h1>
+  <div class="sub">
+    <b>D:\mc\mod\framegeneration</b> · Minecraft Forge 1.20.1 · 版本 1.2.1<br>
+    审查日期 2026-09-16 · 分支 <code>master</code> · HEAD <code>d543966b</code> · 工作区 51 个文件未提交
+  </div>
+</header>
+
+<div class="verdict">
+  <h2>结论</h2>
+  <p>代码本身的<b>接线质量高于预期</b>——275 个 Java <code>native</code> 声明与 C++ 侧 100% 对得上，484 个 JNI 函数里没有一个"空函数体返回常量"。但存在 <b>1 个 P0 功能失效</b>（已泄漏进 1.2.1 发布包）、<b>6 个 P1</b>（18 个桩函数被可达代码调用、仓库 2.8&nbsp;GB 垃圾入库、干净 clone 构建不出 native、无远程导致 CI 从未运行），以及一批死代码与文档漂移。仓库当前<b>没有异地副本</b>，任何误删都不可恢复。</p>
+</div>
+
+<div class="cards">
+  <div class="card"><div class="n">171</div><div class="l">Java 源文件</div></div>
+  <div class="card"><div class="n">11.0<i style="font-size:14px;font-style:normal">万</i></div><div class="l">自有 C++ 行数</div></div>
+  <div class="card"><div class="n">275</div><div class="l">Java native 声明</div></div>
+  <div class="card"><div class="n">465</div><div class="l">C++ JNI 定义</div></div>
+  <div class="card"><div class="n bad">2.8<i style="font-size:14px;font-style:normal"> GB</i></div><div class="l">误入库体积</div></div>
+  <div class="card"><div class="n bad">44</div><div class="l">零引用 Java 类</div></div>
+</div>
+
+<h2 class="sec p0">P0 · 立即处理 <span class="cnt">1</span></h2>
+
+<div class="item p0">
+  <h3><span class="tag p0">P0</span>MixinOfficialFSRIntegration 已被取消注册，官方 FSR 集成链路整条失效</h3>
+  <p><code>framegeneration.mixins.json</code> 的 <code>client</code> 数组在当前工作区被清空，而该文件在 <code>build.gradle</code> 中<b>确实被注册加载</b>。于是这个 <code>@Mixin(GameRenderer.class, priority=950)</code> 的 3 处注入全部不生效，且它唯一的依赖链 <code>OfficialFSRManager → FSRAdapter → 19 个 JNI 方法</code>（C++ 侧全部有实现）成为死代码。</p>
+  <div class="ev">git diff src/main/resources/framegeneration.mixins.json
+-    "MixinOfficialFSRIntegration"      ← 被删除的那一行
+
+注入点（均失效）：
+MixinOfficialFSRIntegration.java:243  @Inject(method="render", at=@At("HEAD"))
+MixinOfficialFSRIntegration.java:281  @Inject(method="render", at=@At("RETURN"))
+MixinOfficialFSRIntegration.java:413  @Inject(method="resize", at=@At("HEAD"))</div>
+  <p><b>证据链</b>：<code>build.gradle:48,72,196</code> 注册了该 json → 类文件确实被打进包（<code>framegeneration/mixin/MixinOfficialFSRIntegration.class</code> 在 jar 内）→ 对比发布产物：<code>1.2.0.jar</code> 的 client 数组<b>含</b>该项，<b><code>1.2.1.jar</code> 为空</b>。</p>
+  <p><b>影响</b>：<code>GameRenderer.render</code> 的帧开始/结束钩子与 <code>resize</code> 钩子完全脱离。用户可感知的官方 FSR 上采样路径静默降级，日志无任何提示。该问题已经进入发布包，不只是工作区状态。</p>
+  <p><b>说明</b>：这是<b>在途未提交改动</b>，我未做任何修改。需你确认这是有意移除还是误操作——若为有意，应同时删除该类与 <code>OfficialFSRManager</code>/<code>FSRAdapter</code> 以避免误导。</p>
+</div>
+
+<h2 class="sec p1">P1 · 应尽快处理 <span class="cnt">6</span></h2>
+
+<div class="item p1">
+  <h3><span class="tag p1">P1</span>18 个 JNI 桩函数被可达代码调用，其中 14 个有明确的 <code>FSR3Native.xxx()</code> 调用点</h3>
+  <p><code>fsr_jni_native_stubs.cpp</code> 第 817 行起是一段<b>自述为桩</b>的实现（文件头注释称"Real JNI implementations"，与内容矛盾）。这些函数记录了日志后返回常量，<b>看起来接上了，实际不工作</b>。</p>
+  <div class="ev">src/main/cpp/fsr_jni_native_stubs.cpp:817
+// Safe minimal JNI binding stubs (restored JNI bindings)
+
+:848  LOGW("cleanupVulkanBackend not implemented (safe stub)");
+:922  LOGW("nativeCleanupSwapChain not implemented (safe stub)");
+:1012 LOGW("nativeInitializeSwapChain__JIIZ not implemented (safe stub)");
+:1040 LOGW("nativeRecreateSwapChain__II not implemented (safe stub)");
+:1070 LOGW("nativeSignalVulkanTimelineSemaphore__JJ not implemented (safe stub)");
+:1082 LOGW("nativeWaitVulkanTimelineSemaphore__JJJ not implemented (safe stub)");
+:1110 LOGW("nativeImportGLTexture not implemented (safe stub)");   ...共 19 处</div>
+  <p><b>可达的调用点</b>（调用者类均有外部引用，非死代码）：</p>
+  <table>
+    <tr><th>桩函数</th><th>调用点</th></tr>
+    <tr><td><code>nativeInitializeSwapChain</code></td><td><code>nativeapi/NativeSync.java:16</code></td></tr>
+    <tr><td><code>nativeRecreateSwapChain</code></td><td><code>nativeapi/NativeSync.java:20,24</code></td></tr>
+    <tr><td><code>nativeSetPresentMode</code></td><td><code>nativeapi/NativeSync.java:33</code></td></tr>
+    <tr><td><code>nativeCleanupSwapChain</code></td><td><code>nativeapi/NativeSync.java:28</code>、<code>sync/SyncManager.java:73</code></td></tr>
+    <tr><td><code>nativeSignalVulkanTimelineSemaphore</code></td><td><code>nativeapi/NativeSync.java:78</code>、<code>sync/SyncManager.java:125</code></td></tr>
+    <tr><td><code>nativeWaitVulkanTimelineSemaphore</code></td><td><code>nativeapi/NativeSync.java:82</code>、<code>sync/SyncManager.java:135</code></td></tr>
+    <tr><td><code>nativeImportGLTexture</code></td><td><code>interop/GLInterop.java:10,26</code></td></tr>
+    <tr><td><code>cleanupVulkanBackend</code></td><td><code>FSR3Manager.java:287,387</code>、<code>backend/VulkanBackend.java:134</code></td></tr>
+    <tr><td><code>getSemaphoreValueSync</code></td><td><code>GLVulkanInterop.java:291</code></td></tr>
+    <tr><td><code>isFSR4Supported</code></td><td><code>FSR3Native.java:855,929,1502</code></td></tr>
+    <tr><td><code>nativeIsOpticalFlowInitialized</code></td><td><code>official/FSR3OfficialFrameGen.java:321</code></td></tr>
+    <tr><td><code>nativeIsFrameInterpolationInitialized</code></td><td><code>official/FSR3OfficialFrameGen.java:333</code></td></tr>
+    <tr><td><code>nativeGetLastError</code></td><td><code>hud/FSR3PerformanceHUD.java:127</code></td></tr>
+  </table>
+  <p><b>影响</b>：集中在 GL↔Vulkan 零拷贝互操作的<b>同步与交换链管理</b>（信号量信号/等待、present mode、纹理导入），以及 <code>cleanupVulkanBackend</code> 的资源清理（可能造成泄漏）。<code>isFSR4Supported</code> 返回 <code>JNI_FALSE</code> 会让 FSR4 在能力查询上恒为不支持。</p>
+  <p><b>注意</b>：调用者中 <code>SyncManager</code>、<code>FSR3Diagnostics</code>、<code>FSR3NativeBridge</code> 自身是零引用死代码（见 P2），它们内部的那几条调用可一并忽略。<code>nativeShutdown</code>（2 个重载）无任何调用点。</p>
+  <p class="sec-note" style="margin:8px 0 0">核实级别：✅ 已读源码并交叉验证调用点；实际运行时影响建议在游戏内验证。</p>
+</div>
+
+<div class="item p1">
+  <h3><span class="tag p1">P1</span>仓库里有 2.8&nbsp;GB 文件被 <code>.gitignore</code> 明确排除、却仍留在索引中</h3>
+  <p><code>.git</code> 目录已达 <b>2.6&nbsp;GB</b>。HEAD 中 10151 个已跟踪文件共 3131&nbsp;MB，其中 <b>3063 个文件 / 2808&nbsp;MB</b> 属于<b>规则写了但从未执行 <code>git rm --cached</code></b> 的情况——<code>.gitignore</code> 对已跟踪文件无效。</p>
+  <div class="ev">git count-objects -vH
+size: 701.30 MiB    in-pack: 36450    size-pack: 1.89 GiB     → .git 合计 ≈ 2.6 GB
+
+git ls-files | git check-ignore --no-index --stdin | wc -l
+4204                       ← 被规则覆盖、仍在索引中的文件数
+
+构成（HEAD，按体积）：
+  1634.3 MB  external/       ← UE5.7 DLSS 插件(含 29 个 .pdb 共 1392 MB) + FidelityFX-SDK-2.1.1 + glm
+  1088.9 MB  releases/       ← 15 个历史 zip/jar 发行包
+    52.8 MB  backups/        ← 备份 jar
+    45.2 MB  参考mod/         ← 第三方参考实现
+    29.4 MB  build_verify/   ← 构建中间产物</div>
+  <p><b>影响</b>：任何人 <code>git clone</code> 都需要拉取 2.6&nbsp;GB；且这些目录被规则声明为"不打算入库"，现状与意图相反。注意提交 <code>85eecd50</code> 已尝试清理（"stop tracking third-party reference mod and build artifacts"），但未清干净。</p>
+</div>
+
+<div class="item p1">
+  <h3><span class="tag p1">P1</span>从干净 clone 构建不出 native DLL</h3>
+  <p>两条 FFX 供应路径在全新克隆后<b>同时不成立</b>：</p>
+  <div class="ev">① CMakeLists.txt:980  if(EXISTS "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3upscaler_x64.lib")
+   → src/main/cpp/lib/ 下 41 个 .lib（101 MB）全部**未入库**
+   → 被 .gitignore:99 的全局规则 *.lib 忽略
+   → 干净 clone 下此条件为 false，链接 FFX 的分支不启用
+
+② CMakeLists.txt:205  option(FSR_ENABLE_FFX_OFFICIAL_SOURCE "..." OFF)
+   → 默认 OFF；build_native.ps1:126-130 传参中也没有 -D 开启它
+   → 走源码编译的 ffx_official 目标同样不启用</div>
+  <p><b>影响</b>：本机之所以能构建，是因为 <code>lib/</code> 目录和工作区一起存在。换台机器或重新 clone 后，<code>fsr_native</code> 会因缺少 FFX 实现而链接失败。</p>
+  <p class="sec-note" style="margin:8px 0 0">核实级别：✅ 路径存在性与 ignore 规则均已验证；链接失败为基于配置推断，建议实际验证。</p>
+</div>
+
+<div class="item p1">
+  <h3><span class="tag p1">P1</span>无远程仓库，CI 配置存在但从未执行过</h3>
+  <div class="ev">git remote -v          → （空输出）
+git rev-list --count HEAD → 410
+git shortlog -sne HEAD  → OpenCode 327 / FSR3Mod Developer 83</div>
+  <p>仓库配有 <code>.github/workflows/build.yml</code> 与 <code>static-analysis.yml</code>（windows-latest + MSVC + clang-tidy），但<b>没有远程，Actions 永远不会触发</b>。结合"单机双作者、无异地副本"，风险等级最高：一次误删即永久丢失。</p>
+</div>
+
+<div class="item p1">
+  <h3><span class="tag p1">P1</span><code>.gitignore</code> 规则缺口：两个未跟踪文件本应被忽略</h3>
+  <div class="ev">未跟踪但未被规则覆盖：
+  src/main/resources/native/windows/fsr_native.dll   ← 18 MB 构建产物
+     规则写的是 src/main/resources/native/windows/x64/*.dll（少了顶层，未覆盖本级）
+  build_win/fsr3_vulkanmod.slnx
+     规则写的是 *.sln（未覆盖 .slnx）
+
+参照：build_native.ps1:235-239 证明该 DLL 由构建产生（从 dist_native/ 拷贝）</div>
+  <p><b>额外风险</b>：<code>1.2.1.jar</code> 内含 <code>native/windows/fsr_native.dll</code>，而该文件<b>未入库</b>——发布产物依赖了一个不在版本控制中的二进制，构建不可重现。</p>
+</div>
+
+<div class="item p1">
+  <h3><span class="tag p1">P1</span>构建脚本与测试：部分脚本已失效，C++ 测试从未真正跑过</h3>
+  <div class="ev">build_full.ps1 / build_native_simple.ps1 → 硬编码 "Visual Studio 17 2022" 路径，本机不存在
+  build_native.ps1                        → 可正常使用（自动探测 VS）
+
+Java 测试：747 个用例，739 通过 / 8 跳过 / 0 失败（声明为 "735 pass, 9 env-skips"，略有出入）
+C++ 测试：46 个测试文件、约 870 个用例，FSR_BUILD_TESTS 默认 ON（CMakeLists.txt:1089）
+          但历次构建目录陈旧，未见任何测试通过记录 → 契约实际未被验证
+
+构建目录污染源码树：src/main/cpp/build (1246 文件)、src/main/cpp/build_vs18 (1186 文件)</div>
+</div>
+
+<h2 class="sec p2">P2 · 可排期处理 <span class="cnt">6</span></h2>
+
+<div class="item p2">
+  <h3><span class="tag p2">P2</span>44 个 Java 类没有生产调用者</h3>
+  <p>其中 <b>35 个完全零引用</b>、<b>9 个仅被测试引用</b>。已排除反射调用的可能（全仓 <code>Class.forName</code> 对 framegeneration 类无命中）。这些类会被编译进 jar 但不参与运行。</p>
+  <div class="ev">完全零引用（35）：AFMFStatistics, FSR3Context, FSR3NativeBridge, FSR3SDKManager,
+  FSR3UIComposite, FSR3Profiler, FSR3Verifier, FSR3Version, FSR3MatrixProvider,
+  FSR3FrameProcessor, FSR3MRTManager, FSR3TexturePool, FSRInitializationManager,
+  ZeroCopyFSRRenderer, ZeroCopyFrameSync, HybridFSR4Manager, SyncManager,
+  FSRInputHandler, MinecraftHelper, ModPathFinder, PathConstants, FrameGenInterceptor,
+  OptimizedFallbackRenderer, RenderTargetReflectionHelper, VideoSettingsIntegration,
+  MixinOfficialFSRIntegration, FSR3DepthBufferScanner, FSR3ExtensionDiagnostics,
+  FSR3FrameGeneration, FSR3PerformanceMonitor, FSR3ScreenPresenter, FSR3ShaderCompiler,
+  FSR3StateHolder, FSRPerformanceStats, FSRRenderTarget
+
+仅被测试引用（9）：FSR3ColorTextureManager, FSR3Diagnostics, FSR3MatrixHistory,
+  FSR3UIRenderer, FSR3Utils, FSR4AIModelLoader, FSR4Manager,
+  FidelityFXOfficialSDK, MathUtils
+
+活跃的桥接层对照：FSR3Native(660 处引用) / FSR3NativeCompat(114) 是活的；
+  FSR3NativeBridge(0) 是死的 —— 活的是 "Compat" 而非 "Bridge"</div>
+</div>
+
+<div class="item p2">
+  <h3><span class="tag p2">P2</span>110 个 C++ JNI 导出没有对应的 Java 声明</h3>
+  <p>反向缺口（正向为 0）。其中 <code>fsr3_gl_impl.cpp</code>(19)、<code>fsr_jni_fsr4.cpp</code>(13)、<code>gl_vulkan_interop.cpp</code>(10)、<code>fsr4/fsr4_jni.cpp</code>(10) 最集中。这些属 C++ 侧死代码，不影响运行，但会掩盖真实的接线状态。</p>
+  <div class="ev">典型：Java_com_framegeneration_fsr3_FSR3Native_CopyToGLTexture  (大小写不匹配)
+      Java_com_framegeneration_fsr3_FSR3Native_GetVersion
+      Java_com_framegeneration_fsr3_FSR3Native_SetSharpness   ... 共 110 个</div>
+</div>
+
+<div class="item p2">
+  <h3><span class="tag p2">P2</span>超大单体文件与硬编码返回值</h3>
+  <div class="ev">fsr3_zerocopy_impl.cpp    4167 行   ← AGENTS.md 称"约 3500 行"，低估
+fsr3_gl_impl.cpp          3058 行
+fsr4_ml_impl.cpp          2924 行
+zero_frame_sync.cpp       2799 行
+fsr_all_versions.cpp      2637 行
+（Java 最大：FSR3Native.java 1530 行）
+
+硬编码：fsr3_gl_impl.cpp:2134
+  Java_..._FSR3Native_GetVersion { return (3 << 20) | (1 << 12) | 0; }
+  → 写死为 FSR 3.1.0，不反映运行时实际后端版本（且该方法本身是孤儿，无人调用）</div>
+</div>
+
+<div class="item p2">
+  <h3><span class="tag p2">P2</span>AGENTS.md 已与代码漂移</h3>
+  <table>
+    <tr><th>AGENTS.md 声明</th><th>实际</th><th></th></tr>
+    <tr><td>C++ 侧 <code>fsr3_constants.h</code> 仍为 1.2.0（列为技术债）</td><td><code>fsr3_constants.h:20</code> = <b>1.2.1</b></td><td class="good">已修，文档未更新</td></tr>
+    <tr><td>C++ 层约 287 个 .cpp</td><td>214 个（自有）</td><td class="warn">高估</td></tr>
+    <tr><td>JNI 模块 35+ 个</td><td>51 个 <code>fsr_jni_*.cpp</code></td><td class="warn">过时</td></tr>
+    <tr><td><code>fsr3_zerocopy_impl.cpp</code> 约 3500 行</td><td>4167 行</td><td class="warn">低估</td></tr>
+    <tr><td>Java 层 172 文件</td><td>171</td><td>—</td></tr>
+    <tr><td>fsr_jni_impl.cpp 为纯协调、无 JNI 函数</td><td>225 行，<b>0 个 JNIEXPORT</b>，属实</td><td class="good">准确</td></tr>
+  </table>
+  <p>另：<code>FSR3Constants.java:24</code> 的 <code>FIDELITYFX_SDK_VERSION="2.2.0"</code>，而仓库内实际存在的是 <code>external/FidelityFX-SDK-2.1.1/</code>，两者不一致。</p>
+</div>
+
+<div class="item p2">
+  <h3><span class="tag p2">P2</span>Mixin 注册对照结果（除 P0 外无其他异常）</h3>
+  <div class="ev">mixins.framegeneration.json 声明 15 个 Mixin + 3 个 Accessor
+  → 全部有对应源文件，且 ReflexTargetAccessor/GameRendererAccessor/ParticleAccessor 均存在
+framegeneration.mixins.json      → client 数组为空（即 P0）</div>
+</div>
+
+<h2 class="sec ok">非缺陷 · 已核实为正常，勿重复报 <span class="cnt">5</span></h2>
+
+<div class="item ok">
+  <h3><span class="tag ok">OK</span>正向接线完整：275 / 275</h3>
+  <p>所有 Java <code>native</code> 声明都能在 C++ 侧找到对应的 <code>JNIEXPORT</code> 定义，<b>零缺失</b>。注意：初次扫描曾报"28 处未匹配"，那是我的匹配器不支持 <code>JNIEXPORT</code> 跨行写法造成的假阳性，已修正后归零。</p>
+</div>
+
+<div class="item ok">
+  <h3><span class="tag ok">OK</span>484 个 JNI 函数中没有"空函数体 + 返回常量"的伪实现</h3>
+  <p>逐函数挖出函数体统计语句数与返回值，结果为 0。仅 6 个函数体极短，其中 5 个是合理的单行转发（如 <code>return GetSharpness();</code>），唯一可疑者已列入 P2（<code>GetVersion</code> 硬编码）。</p>
+</div>
+
+<div class="item ok">
+  <h3><span class="tag ok">OK</span>版本号四处一致</h3>
+  <div class="ev">gradle.properties:51            mod_version=1.2.1
+FSR3Constants.java:21          MOD_VERSION = "1.2.1"
+fsr3_constants.h:20            MOD_VERSION = "1.2.1"
+CMakeLists.txt:962             FRAMEGENERATION_MOD_VERSION="1.2.1"
+mods.toml                      version="1.2.1"</div>
+</div>
+
+<div class="item ok">
+  <h3><span class="tag ok">OK</span>Mixin 全部使用 <code>@Inject</code>，无 <code>@Overwrite</code></h3>
+  <p>与 AGENTS.md 声明一致，不存在因 <code>@Overwrite</code> 导致的其他模组冲突风险。</p>
+</div>
+
+<div class="item ok">
+  <h3><span class="tag ok">OK</span>Java 测试套件确实全绿</h3>
+  <p>实际运行结果 739 通过 / 8 跳过 / <b>0 失败</b>（共 747 个用例）。跳过的 8 个为环境依赖型。</p>
+</div>
+
+<h2 class="sec">建议处置顺序</h2>
+<ol class="act">
+  <li><b>先确认 P0 的意图</b>：<code>framegeneration.mixins.json</code> 里 <code>MixinOfficialFSRIntegration</code> 的移除是有意还是误操作。若为误操作，恢复该行即可；若为有意，应连同类与 <code>OfficialFSRManager</code>/<code>FSRAdapter</code> 一并清理。</li>
+  <li><b>建远程仓库并推一次</b>。当前没有任何异地副本，这一步的收益高于其他所有修复。</li>
+  <li><b>处理 P1 的 18 个桩</b>：先判断 GL↔VK 同步是否实际走的是别的路径（若 <code>NativeSync</code> 门面在生产上不被使用，可降级处理）；<code>cleanupVulkanBackend</code> 的清理缺失值得优先确认，涉及资源泄漏。</li>
+  <li><b>瘦身仓库</b>：<code>git rm -r --cached external/ releases/ backups/ 参考mod/ build_verify/</code> 并提交，配合 <code>.filter-repo</code> 才能压缩历史。这一步会让 <code>.git</code> 从 2.6&nbsp;GB 显著下降。</li>
+  <li><b>补齐构建可重现性</b>：决定 <code>lib/*.lib</code> 是入库还是改为 <code>-DFSR_ENABLE_FFX_OFFICIAL_SOURCE=ON</code> 走源码编译，二选一。</li>
+  <li>补 <code>.gitignore</code> 规则（<code>*.slnx</code>、顶层 native DLL），清理 44 个零引用类，更新 AGENTS.md 的数字与版本描述。</li>
+</ol>
+
+<footer>
+  审查范围：死接线/虚假实现、仓库卫生、代码质量与架构、构建与测试健康。<br>
+  所有结论均附 <code>文件:行号</code> 或命令输出作为证据。审查过程为<b>只读</b>，未修改任何项目文件（临时分析脚本位于系统临时目录）。<br>
+  工作区原有 51 个未提交文件保持原样。
+</footer>
+
+</div>
+</body>
+</html>

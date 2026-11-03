@@ -1,0 +1,5 @@
+chore: untrack ignored third-party deps, releases and build artifacts
+
+These paths already had .gitignore rules (external/, releases/, backups/, 参考mod/, build_verify/) but were never removed from the index, so the rules had no effect. HEAD carried ~3.1 GB of tracked content, ~2.8 GB of which was never meant to be versioned; .git had grown to 2.6 GB.
+
+Files remain on disk - git rm --cached only touches the index. History rewrite to follow.

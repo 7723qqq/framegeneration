@@ -1,0 +1,58 @@
+# FSR3 JNI Build: Level 0 - Minimal JNI Test
+# Goal: Verify JNI + C++ compilation + DLL creation
+#
+# Usage:
+#   copy CMake-Level0.txt CMakeLists.txt
+#   cmake -B build_native -G "Visual Studio 17 2022" -A x64
+#   cmake --build build_native --config Release
+# Expected: build_native/Release/fsr3_level_0.dll
+
+cmake_minimum_required(VERSION 3.20)
+project(fsr3_level_0 VERSION 1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+message(STATUS "=== Level 0: Minimal JNI Test ===")
+
+find_package(JNI REQUIRED)
+if(NOT JNI_INCLUDE_DIRS)
+    message(FATAL_ERROR "JNI development headers not found")
+endif()
+
+include_directories(
+    ${JNI_INCLUDE_DIRS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/main/native/include
+)
+
+add_library(fsr3_level_0 SHARED
+    # Bridge header declarations
+    src/main/cpp/bridge.cpp
+)
+
+target_compile_definitions(fsr3_level_0 PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    BUILD_LEVEL_0
+)
+
+target_link_libraries(fsr3_level_0 PRIVATE
+    ${JNI_LIBRARIES}
+)
+
+if(MSVC)
+    target_compile_options(fsr3_level_0 PRIVATE /EHsc /utf-8)
+    target_compile_options(fsr3_level_0 PRIVATE /FI"windows.h")
+endif()
+
+set_target_properties(fsr3_level_0 PROPERTIES
+    OUTPUT_NAME "fsr3_level_0"
+)
+
+message(STATUS "Level 0 configured: JNI bridge DLL")

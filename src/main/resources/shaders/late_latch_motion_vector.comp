@@ -1,0 +1,125 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) buffer LateLatchBuffer {
+    uint frameId;
+    uint padding1;
+    uint padding2;
+    uint padding3;
+    mat4 viewMatrix;
+    mat4 projectionMatrix;
+    uvec2 inputTimestamp;
+    uint dataReady;
+    uint padding4[3];
+} lateLatch;
+
+layout(binding = 1) uniform sampler2D inputDepth;
+layout(binding = 2, rgba16f) uniform image2D outputMotionVectors;
+
+layout(push_constant) uniform PushConstants {
+    mat4 prevViewMatrix;
+    mat4 prevProjectionMatrix;
+    vec2 currentJitter;
+    vec2 prevJitter;
+    vec2 resolution;
+    vec2 resolutionInv;
+    float nearPlane;
+    float farPlane;
+    int depthInverted;
+    float deltaTimeScale;
+    float targetFrameTimeMs;
+    float actualFrameTimeMs;
+} pc;
+
+vec3 reconstructWorldPosition(vec2 uv, float depth, mat4 invViewProj) {
+    vec4 clipPos = vec4(uv * 2.0 - 1.0, depth, 1.0);
+    vec4 worldPos = invViewProj * clipPos;
+    return worldPos.xyz / worldPos.w;
+}
+
+vec2 projectToScreen(vec3 worldPos, mat4 viewProj, vec2 jitter) {
+    vec4 clipPos = viewProj * vec4(worldPos, 1.0);
+    vec2 screenPos = clipPos.xy / clipPos.w;
+    screenPos = screenPos * 0.5 + 0.5;
+    screenPos -= jitter / pc.resolution;
+    return screenPos;
+}
+
+mat4 getLateLatchViewMatrix() {
+    int attempt = 0;
+    uint currentFrameId = lateLatch.frameId;
+    mat4 viewMat = lateLatch.viewMatrix;
+    
+    while (attempt < 100) {
+        uint newFrameId = lateLatch.frameId;
+        if (newFrameId == currentFrameId) {
+            break;
+        }
+        currentFrameId = newFrameId;
+        viewMat = lateLatch.viewMatrix;
+        attempt++;
+    }
+    
+    return viewMat;
+}
+
+mat4 getLateLatchProjectionMatrix() {
+    int attempt = 0;
+    uint currentFrameId = lateLatch.frameId;
+    mat4 projMat = lateLatch.projectionMatrix;
+    
+    while (attempt < 100) {
+        uint newFrameId = lateLatch.frameId;
+        if (newFrameId == currentFrameId) {
+            break;
+        }
+        currentFrameId = newFrameId;
+        projMat = lateLatch.projectionMatrix;
+        attempt++;
+    }
+    
+    return projMat;
+}
+
+void main() {
+    ivec2 pixelPos = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 imgSize = ivec2(pc.resolution);
+    
+    if (pixelPos.x >= imgSize.x || pixelPos.y >= imgSize.y) {
+        return;
+    }
+    
+    vec2 uv = (vec2(pixelPos) + 0.5) * pc.resolutionInv;
+    
+    float depth = texture(inputDepth, uv).r;
+    
+    if (depth == 0.0 || depth == 1.0) {
+        imageStore(outputMotionVectors, pixelPos, vec4(0.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    
+    mat4 lateViewMatrix = getLateLatchViewMatrix();
+    mat4 lateProjMatrix = getLateLatchProjectionMatrix();
+    
+    mat4 currentViewProj = lateProjMatrix * lateViewMatrix;
+    mat4 invCurrentViewProj = inverse(currentViewProj);
+    
+    vec3 worldPos = reconstructWorldPosition(uv, depth, invCurrentViewProj);
+    
+    mat4 prevViewProj = pc.prevProjectionMatrix * pc.prevViewMatrix;
+    vec2 prevScreenPos = projectToScreen(worldPos, prevViewProj, pc.prevJitter);
+    
+    vec2 motion = uv - prevScreenPos;
+    motion *= pc.deltaTimeScale;
+    
+    motion = clamp(motion, vec2(-1.0), vec2(1.0));
+    
+    float confidence = 1.0;
+    uint currentFrameId = lateLatch.frameId;
+    if (currentFrameId > 0) {
+        confidence = max(0.5, 1.0 - float(currentFrameId % 10) * 0.05);
+    }
+    
+    imageStore(outputMotionVectors, pixelPos, vec4(motion, depth, confidence));
+}

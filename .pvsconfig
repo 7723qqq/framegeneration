@@ -1,0 +1,144 @@
+# PVS-Studio Configuration — FrameGeneration Project
+# Version: 1.0 — Ultimate Strict Mode
+# Last Updated: 2026-05-22
+#
+# Usage: pvs-studio-analyzer analyze ... --config .pvsconfig
+#
+# This file controls PVS-Studio diagnostic behavior.
+# PVS-Studio is a commercial static analyzer for C/C++ that performs
+# deep interprocedural data flow analysis beyond what clang-tidy can do.
+
+# =============================================================================
+# Diagnostic Level — Report everything
+# =============================================================================
+# GA = General Analysis (most important)
+# 64 = 64-bit portability issues
+# OP = Optimization opportunities
+# CS = Customer Specific (custom rules)
+# MISRA = MISRA compliance (not applicable for this project)
+diagnostic-level = GA,64,OP
+
+# =============================================================================
+# Exclude third-party code from analysis
+# =============================================================================
+# FidelityFX SDK — AMD's code, not ours to fix
+exclude = */fidelityfx-official/*
+exclude = */fidelityfx/src/*
+exclude = */official/*
+exclude = */amdsdk/*
+
+# External dependencies
+exclude = */external/*
+exclude = */glm-1.0.1/*
+
+# Build artifacts
+exclude = */build/*
+exclude = */dist_native/*
+exclude = */CMakeFiles/*
+
+# Backup and archived code
+exclude = */backup_*
+exclude = */archived_cpp/*
+exclude = */核心文件/*
+
+# Generated code
+exclude = */generated/*
+
+# =============================================================================
+# Disable specific diagnostics that are too noisy for this project
+# =============================================================================
+
+# V519: Variable is assigned twice — too many false positives in state machines
+-V519
+
+# V560: Condition is always true/false — too many false positives with constexpr
+-V560
+
+# V601: Explicit type conversion — necessary in JNI/Vulkan interop
+-V601
+
+# V614: Uninitialized variable — too many false positives with struct initialization
+-V614
+
+# V688: Variable in initializer list — false positives with C++20 designated initializers
+-V688
+
+# V730: Not all class members are initialized — false positives with RAII patterns
+-V730
+
+# V1042: Exception in noexcept — acceptable in JNI boundary code
+-V1042
+
+# =============================================================================
+# Enable additional strict diagnostics
+# =============================================================================
+
+# V501: Pointer arithmetic with different base pointers (potential buffer overflow)
++V501
+
+# V522: Dereferencing null pointer (critical safety issue)
++V522
+
+# V547: Expression is always true/false (dead code detection)
++V547
+
+# V575: Pointer is subtracted (potential undefined behavior)
++V575
+
+# V591: Non-void function should return a value
++V591
+
+# V602: Class contains hidden assignment operator
++V602
+
+# V611: Memory allocation/deallocation with different methods
++V611
+
+# V641: Variable size of struct due to alignment
++V641
+
+# V701: Possible memory leak (realloc without assigning to a new pointer)
++V701
+
+# V762: Potential infinite loop
++V762
+
+# V773: Function returns reference to local variable
++V773
+
+# V780: Object is used after it was destroyed
++V780
+
+# V783: Dereferencing of invalid iterator
++V783
+
+# V1020: Function exits without releasing a resource
++V1020
+
+# =============================================================================
+# Project-specific: Vulkan resource leak detection
+# =============================================================================
+# PVS-Studio can detect resource leaks through data flow analysis.
+# Enable all resource-related diagnostics for Vulkan object lifecycle tracking.
+
+# V668: Testing pointer value after memory allocation (no-throw new)
++V668
+
+# V703: Class member is initialized in different ways
++V703
+
+# V768: Enum constant is used as a variable of boolean type
++V768
+
+# =============================================================================
+# Analysis settings
+# =============================================================================
+
+# Enable interprocedural analysis (deeper but slower)
+enable-interprocedural-analysis = true
+
+# Maximum function depth for interprocedural analysis
+interprocedural-analysis-depth = 10
+
+# Enable path-sensitive analysis (most powerful, slowest)
+enable-path-sensitive-analysis = true

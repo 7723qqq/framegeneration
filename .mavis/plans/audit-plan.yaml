@@ -1,0 +1,180 @@
+﻿version: 1
+plan:
+  name: "FrameGeneration 项目全面审查"
+  max_concurrency: 4
+  max_consecutive_failures: 1
+  max_cycles: 5
+tasks:
+  - id: audit-cpp
+    title: "审查 C++/Vulkan 代码"
+    prompt: |
+      你是一个 C++/Vulkan 审查专家。请审查 C:\Users\34730\Desktop\framegeneration 项目的 C++ 代码。
+
+      审查范围：
+      - src/main/cpp/ 和 src/native/src/ 目录下所有 .cpp 和 .h 文件
+      - 重点关注：fsr3_*.cpp, gl_vulkan_*.cpp, vulkan_*.cpp, zero_frame_sync.cpp 等核心文件
+
+      审查标准（见 PROJECT_SPEC.md）：
+      1. 命名规范：JNI 函数、 Vulkan 对象、常量命名
+      2. 日志规范：日志前缀 [FSR3], [GL-VK Interop], [ZeroCopy] 等
+      3. 错误处理：所有 API 调用检查返回值
+      4. 线程安全：FSR3 上下文加锁
+      5. 资源管理：RAII、内存泄漏检查
+      6. 函数长度：单函数不超过 200 行
+
+      检查项目：
+      - TODO/FIXME/XXX/HACK 注释（禁止）
+      - 硬编码路径（如 C:\Users\...）（禁止）
+      - 个人信息（禁止）
+      - 空函数或返回固定值（禁止）
+      - 未检查的 API 调用（禁止）
+      - 资源泄漏（禁止）
+
+      输出格式：
+      生成审查报告到 C:\Users\34730\Desktop\framegeneration\audit_cpp_report.md
+      包含：发现的问题列表、问题级别（P0/P1/P2/P3）、具体位置和建议修复方案
+    assigned_to: coder
+    verified_by: verifier
+    verify_prompt: |
+      验证审查报告的完整性和准确性：
+      1. 抽查报告中列出的问题是否真实存在于对应文件
+      2. 检查是否有遗漏的重要问题类型
+      3. 验证问题级别分类是否合理
+    timeout_ms: 1800000
+
+  - id: audit-java
+    title: "审查 Java/Mixin 代码"
+    prompt: |
+      你是一个 Java/Minecraft Mod 审查专家。请审查 C:\Users\34730\Desktop\framegeneration 项目的 Java 代码。
+
+      审查范围：
+      - src/main/java/ 目录下所有 .java 文件
+      - 重点关注：FSR3Mod.java, Mixin*.java, config/*.java, hud/*.java
+
+      审查标准：
+      1. 命名规范：类名 PascalCase、方法/变量 camelCase、常量 UPPER_SNAKE_CASE
+      2. 包名：com.framegeneration.*
+      3. 日志使用：LOGGER.info/debug/warn/error
+      4. Mixin 规范：注入点精确、避免过多注入
+      5. 异常处理：try-catch 保护、错误信息输出
+
+      检查项目：
+      - 空函数或返回固定值（禁止）
+      - 未处理的异常（禁止）
+      - 硬编码路径（禁止）
+      - 个人信息（禁止）
+      - 未使用的导入/变量（禁止）
+
+      输出格式：
+      生成审查报告到 C:\Users\34730\Desktop\framegeneration\audit_java_report.md
+      包含：发现的问题列表、问题级别、具体位置和建议修复方案
+    assigned_to: coder
+    verified_by: verifier
+    verify_prompt: |
+      验证审查报告的完整性和准确性：
+      1. 抽查报告中列出的问题是否真实存在
+      2. 检查 Mixin 注入点是否合理
+      3. 验证问题级别分类是否合理
+    timeout_ms: 1800000
+
+  - id: audit-build
+    title: "审查构建系统"
+    prompt: |
+      你是一个构建系统审查专家。请审查 C:\Users\34730\Desktop\framegeneration 项目的构建系统。
+
+      审查范围：
+      - CMakeLists.txt（根目录和 src/main/cpp/）
+      - build.gradle
+      - build_*.ps1（构建脚本）
+      - .github/workflows/（CI 配置）
+
+      审查标准：
+      1. CMake 配置：编译器选项、包含目录、库依赖
+      2. Gradle 配置：Minecraft Forge 版本、Mixin 配置
+      3. 构建脚本：PowerShell 语法正确、可执行性
+      4. CI 配置：构建步骤、测试步骤、质量门禁
+
+      检查项目：
+      - 硬编码路径（如 C:\Users\...）（禁止）
+      - 缺失的依赖配置
+      - 不兼容的编译器版本
+      - 未使用的构建选项
+      - CI 配置错误
+
+      输出格式：
+      生成审查报告到 C:\Users\34730\Desktop\framegeneration\audit_build_report.md
+      包含：构建配置问题、编译警告分析、CI 流水线问题
+    assigned_to: general
+    verified_by: verifier
+    verify_prompt: |
+      验证审查报告的完整性和准确性：
+      1. 验证 CMakeLists.txt 的语法正确性
+      2. 检查构建脚本的路径是否可移植
+      3. 验证 CI 配置的逻辑正确性
+    timeout_ms: 1800000
+
+  - id: audit-architecture
+    title: "审查架构与 milestone"
+    prompt: |
+      你是一个架构审查专家。请审查 C:\Users\34730\Desktop\framegeneration 项目的架构设计和 milestone 状态。
+
+      审查范围：
+      - PROJECT_SPEC.md（项目规范）
+      - P1-*.md（已完成 milestone）
+      - 目录结构（src/main/cpp/, src/main/java/）
+      - 模块依赖关系
+
+      审查标准：
+      1. 架构设计：模块划分清晰、依赖关系无循环
+      2. 规范遵守：PROJECT_SPEC.md 中的 P0 规则是否被遵守
+      3. Milestone 追踪：P1-* 完成报告的质量和完整性
+      4. 技术债务：是否有 P1-P3 优先级债务未处理
+
+      检查项目：
+      - 模块边界是否清晰
+      - 是否遵守核心规则（无占位符、无个人信息、无未检查 API）
+      - Milestone 报告是否完整（功能描述、测试结果、性能指标）
+      - 技术债务是否被追踪
+
+      输出格式：
+      生成审查报告到 C:\Users\34730\Desktop\framegeneration\audit_architecture_report.md
+      包含：架构设计评估、规范遵守情况、milestone 质量评估、技术债务清单
+    assigned_to: general
+    verified_by: verifier
+    verify_prompt: |
+      验证审查报告的完整性和准确性：
+      1. 检查 PROJECT_SPEC.md 中的规则是否被正确描述
+      2. 抽查 P1-*.md 报告中的数据和声明是否准确
+      3. 验证技术债务分类的合理性
+    timeout_ms: 1800000
+
+  - id: synthesis
+    title: "汇总审查报告"
+    prompt: |
+      你是一个技术报告撰写专家。请汇总所有审查报告，生成最终的项目审查汇总。
+
+      审查报告位置：
+      - C:\Users\34730\Desktop\framegeneration\audit_cpp_report.md
+      - C:\Users\34730\Desktop\framegeneration\audit_java_report.md
+      - C:\Users\34730\Desktop\framegeneration\audit_build_report.md
+      - C:\Users\34730\Desktop\framegeneration\audit_architecture_report.md
+
+      汇总报告要求：
+      1. 执行摘要：项目整体状态（健康/有问题/严重问题）
+      2. 问题汇总：按严重程度（P0/P1/P2/P3）分类所有问题
+      3. 优先级修复：P0 问题必须优先修复
+      4. 改进建议：中长期改进方向
+      5. 结论：项目是否可以继续开发
+
+      输出格式：
+      生成最终报告到 C:\Users\34730\Desktop\framegeneration\PROJECT_AUDIT_REPORT.md
+      格式要求：清晰易读、包含目录、问题可追踪
+    assigned_to: general
+    depends_on: [audit-cpp, audit-java, audit-build, audit-architecture]
+    verified_by: verifier
+    verify_prompt: |
+      验证汇总报告的完整性和准确性：
+      1. 检查所有子报告是否都被引用
+      2. 验证 P0 问题是否被正确识别
+      3. 检查结论是否有事实依据
+    timeout_ms: 1800000

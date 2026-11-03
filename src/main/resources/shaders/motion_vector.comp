@@ -1,0 +1,135 @@
+#version 450
+
+/**
+ * Motion Vector Calculation Shader
+ *
+ * Purpose: Calculate per-pixel motion vectors for FSR3 temporal reconstruction
+ *
+ * Inputs:
+ * - depthImage: Depth buffer (R32_SFLOAT or D32_SFLOAT)
+ * - previousViewProj: Previous frame View-Projection matrix
+ * - currentViewProj: Current frame View-Projection matrix
+ * - invCurrentViewProj: Inverse of current frame View-Projection matrix
+ *
+ * Outputs:
+ * - motionVectorImage: R16G16_SFLOAT format 2D image storing per-pixel motion vectors
+ */
+
+// Workgroup size: 8x8 pixels
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Depth buffer input
+layout(set = 0, binding = 0) uniform sampler2D depthImage;
+
+// Output motion vector image (R16G16_SFLOAT)
+layout(set = 0, binding = 1, rgba16f) uniform image2D motionVectorImage;
+
+// Push constants: contains matrices and resolution info
+layout(push_constant) uniform PushConstants {
+    mat4 previousViewProj;      // Previous frame View-Projection matrix
+    mat4 currentViewProj;       // Current frame View-Projection matrix
+    mat4 invCurrentViewProj;    // Inverse of current frame View-Projection matrix
+    vec2 resolution;            // Output resolution
+    vec2 depthUnpack;           // x = near, y = far
+    uint depthFormat;           // 0 = linear, 1 = hyperbolic
+    uint invertDepth;           // 0 = normal, 1 = inverted
+} push;
+
+/**
+ * Read depth value from depth buffer
+ */
+float readDepth(ivec2 coord) {
+    vec2 uv = vec2(coord) / push.resolution;
+    float depth = texture(depthImage, uv).r;
+
+    // Handle depth inversion
+    if (push.invertDepth == 1u) {
+        depth = 1.0 - depth;
+    }
+
+    return depth;
+}
+
+/**
+ * Convert depth value to linear depth
+ */
+float linearizeDepth(float depth) {
+    if (push.depthFormat == 1u) {
+        // Hyperbolic depth (standard perspective projection)
+        float near = push.depthUnpack.x;
+        float far = push.depthUnpack.y;
+        return (near * far) / (far - depth * (far - near));
+    }
+    // Already linear depth
+    return depth;
+}
+
+/**
+ * Reconstruct world space position from depth
+ */
+vec3 reconstructWorldPosition(vec2 uv, float depth) {
+    // Convert UV to NDC coordinates (-1 to 1)
+    vec4 ndcPos;
+    ndcPos.x = uv.x * 2.0 - 1.0;
+    ndcPos.y = (1.0 - uv.y) * 2.0 - 1.0; // Y-axis flip
+    ndcPos.z = depth * 2.0 - 1.0;
+    ndcPos.w = 1.0;
+
+    // Convert from NDC to world space
+    vec4 worldPos = push.invCurrentViewProj * ndcPos;
+    worldPos /= worldPos.w;
+
+    return worldPos.xyz;
+}
+
+/**
+ * Main function: calculate motion vector
+ */
+void main() {
+    // Calculate pixel coordinates processed by current thread
+    ivec2 dispatchID = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 imgSize = imageSize(motionVectorImage);
+
+    // Boundary check
+    if (dispatchID.x >= imgSize.x || dispatchID.y >= imgSize.y) {
+        return;
+    }
+
+    // Calculate UV coordinates
+    vec2 uv = vec2(dispatchID) / vec2(imgSize);
+
+    // Read depth value from depth buffer
+    float depth = readDepth(dispatchID);
+
+    // Check if skybox or invalid depth
+    if (depth <= 0.0001 || depth >= 0.9999) {
+        // Skybox: motion vector is zero
+        imageStore(motionVectorImage, dispatchID, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    // Reconstruct world space position
+    vec3 worldPos = reconstructWorldPosition(uv, depth);
+
+    // Calculate current frame clip space position
+    vec4 currentClipPos = push.currentViewProj * vec4(worldPos, 1.0);
+    currentClipPos /= currentClipPos.w;
+
+    // Calculate previous frame clip space position
+    vec4 previousClipPos = push.previousViewProj * vec4(worldPos, 1.0);
+    previousClipPos /= previousClipPos.w;
+
+    // Calculate motion in NDC space
+    vec2 motionNDC;
+    motionNDC.x = currentClipPos.x - previousClipPos.x;
+    motionNDC.y = currentClipPos.y - previousClipPos.y;
+
+    // Convert to pixel space motion vector
+    vec2 motionPixels;
+    motionPixels.x = motionNDC.x * 0.5 * float(imgSize.x);
+    motionPixels.y = motionNDC.y * 0.5 * float(imgSize.y);
+
+    // Write to motion vector image
+    // Format: R16G16_SFLOAT (x, y components)
+    imageStore(motionVectorImage, dispatchID, vec4(motionPixels, 0.0, 1.0));
+}

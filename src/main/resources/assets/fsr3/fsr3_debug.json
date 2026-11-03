@@ -1,0 +1,180 @@
+{
+  "fsr3_debug": {
+    "enabled": true,
+    "log_level": "debug",
+    "performance_overlay": true,
+    "visual_debug": {
+      "show_reactive_mask": false,
+      "show_motion_vectors": false,
+      "show_depth_buffer": false,
+      "show_jitter_pattern": false,
+      "show_upscale_regions": false
+    },
+    "timing_analysis": {
+      "enable_frame_timing": true,
+      "enable_operation_timing": true,
+      "enable_memory_tracking": true,
+      "report_interval": 60,
+      "detailed_logging": false
+    },
+    "validation": {
+      "enable_input_validation": true,
+      "enable_output_validation": true,
+      "enable_resource_validation": true,
+      "strict_mode": false,
+      "log_validation_errors": true
+    },
+    "breakpoints": {
+      "on_frame_generation_error": false,
+      "on_upscale_failure": false,
+      "on_memory_overflow": false,
+      "on_validation_error": false
+    },
+    "export": {
+      "enable_performance_export": false,
+      "enable_memory_export": false,
+      "enable_validation_export": false,
+      "export_format": "json",
+      "export_interval": 300
+    },
+    "advanced_debug": {
+      "enable_shader_debug": false,
+      "enable_vulkan_validation": false,
+      "enable_opengl_debug": false,
+      "capture_frames": false,
+      "max_capture_frames": 10
+    }
+  },
+  "debug_categories": {
+    "rendering": {
+      "enabled": true,
+      "log_level": "info",
+      "track_operations": [
+        "begin_frame",
+        "end_frame",
+        "upscale",
+        "frame_generation",
+        "composite"
+      ]
+    },
+    "scanning": {
+      "enabled": true,
+      "log_level": "debug",
+      "track_operations": [
+        "transparent_objects",
+        "particle_effects",
+        "ui_elements",
+        "reactive_mask_generation"
+      ]
+    },
+    "upload": {
+      "enabled": true,
+      "log_level": "debug",
+      "track_operations": [
+        "reactive_mask_upload",
+        "depth_upload",
+        "motion_vectors_upload"
+      ]
+    },
+    "memory": {
+      "enabled": true,
+      "log_level": "info",
+      "track_operations": [
+        "allocation",
+        "deallocation",
+        "texture_creation",
+        "buffer_creation"
+      ]
+    },
+    "vulkan": {
+      "enabled": true,
+      "log_level": "warning",
+      "track_operations": [
+        "device_creation",
+        "pipeline_creation",
+        "command_buffer_submission",
+        "synchronization"
+      ]
+    }
+  },
+  "visual_debug_overlays": {
+    "reactive_mask": {
+      "enabled": false,
+      "opacity": 0.5,
+      "color_map": {
+        "transparent": [1.0, 0.0, 0.0, 0.5],
+        "particle": [0.0, 1.0, 0.0, 0.5],
+        "ui": [0.0, 0.0, 1.0, 0.5],
+        "edge": [1.0, 1.0, 0.0, 0.5]
+      }
+    },
+    "motion_vectors": {
+      "enabled": false,
+      "scale": 10.0,
+      "color_mode": "magnitude",
+      "threshold": 0.01
+    },
+    "depth_buffer": {
+      "enabled": false,
+      "color_mode": "grayscale",
+      "range_mode": "auto",
+      "near_color": [0.0, 0.0, 1.0],
+      "far_color": [1.0, 0.0, 0.0]
+    },
+    "jitter_pattern": {
+      "enabled": false,
+      "show_grid": true,
+      "show_samples": true,
+      "sample_size": 2
+    }
+  },
+  "performance_metrics": {
+    "frame_time": {
+      "enabled": true,
+      "target_fps": 60,
+      "warning_threshold": 20.0,
+      "error_threshold": 33.0
+    },
+    "memory_usage": {
+      "enabled": true,
+      "warning_threshold_mb": 512,
+      "error_threshold_mb": 1024
+    },
+    "upload_time": {
+      "enabled": true,
+      "warning_threshold_ms": 5.0,
+      "error_threshold_ms": 10.0
+    },
+    "scan_time": {
+      "enabled": true,
+      "warning_threshold_ms": 2.0,
+      "error_threshold_ms": 5.0
+    }
+  },
+  "debug_commands": {
+    "fsr3_debug_reload_config": {
+      "description": "Reload FSR3 debug configuration",
+      "usage": "/fsr3_debug reload_config"
+    },
+    "fsr3_debug_toggle_overlay": {
+      "description": "Toggle performance overlay",
+      "usage": "/fsr3_debug toggle_overlay [type]"
+    },
+    "fsr3_debug_export_stats": {
+      "description": "Export performance statistics",
+      "usage": "/fsr3_debug export_stats [format]"
+    },
+    "fsr3_debug_reset_stats": {
+      "description": "Reset performance statistics",
+      "usage": "/fsr3_debug reset_stats"
+    },
+    "fsr3_debug_validate": {
+      "description": "Run FSR3 validation",
+      "usage": "/fsr3_debug validate [strict]"
+    },
+    "fsr3_debug_capture_frame": {
+      "description": "Capture debug frame",
+      "usage": "/fsr3_debug capture_frame [count]"
+    }
+  }
+}

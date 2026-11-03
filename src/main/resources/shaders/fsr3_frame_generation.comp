@@ -1,0 +1,149 @@
+#version 450
+
+// FSR3 Frame Generation Shader
+// Use optical flow data for frame interpolation
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Input textures
+layout(binding = 0, rgba16f) uniform readonly image2D previousFrame;
+layout(binding = 1, rgba16f) uniform readonly image2D currentFrame;
+layout(binding = 2, rgba16f) uniform readonly image2D motionVectors;
+layout(binding = 3, r16f) uniform readonly image2D confidence;
+layout(binding = 4, r32f) uniform readonly image2D depthBuffer;
+
+// Output texture
+layout(binding = 5, rgba16f) uniform writeonly image2D generatedFrame;
+
+// Constants
+layout(push_constant) uniform PushConstants {
+    vec2 renderSize;
+    float t;
+    float motionVectorScale;
+    float edgeThreshold;
+} pc;
+
+// Boundary check
+bool isValidCoord(ivec2 coord) {
+    return coord.x >= 0 && coord.x < int(pc.renderSize.x) &&
+           coord.y >= 0 && coord.y < int(pc.renderSize.y);
+}
+
+// Occlusion detection
+float detectOcclusion(ivec2 coord, vec2 motion) {
+    ivec2 prevCoord = ivec2(coord) - ivec2(motion);
+
+    if (!isValidCoord(prevCoord)) {
+        return 0.0;
+    }
+
+    float currentDepth = imageLoad(depthBuffer, coord).r;
+    float prevDepth = imageLoad(depthBuffer, prevCoord).r;
+
+    float depthDiff = abs(currentDepth - prevDepth);
+
+    if (depthDiff > 0.1) {
+        return 0.0;
+    }
+
+    return 1.0;
+}
+
+// Bilinear interpolation sampling - previousFrame
+vec4 bilinearSamplePrevious(vec2 pos) {
+    ivec2 baseCoord = ivec2(floor(pos));
+    vec2 fracPart = fract(pos);
+
+    vec4 c00 = imageLoad(previousFrame, baseCoord);
+    vec4 c10 = imageLoad(previousFrame, baseCoord + ivec2(1, 0));
+    vec4 c01 = imageLoad(previousFrame, baseCoord + ivec2(0, 1));
+    vec4 c11 = imageLoad(previousFrame, baseCoord + ivec2(1, 1));
+
+    vec4 c0 = mix(c00, c10, fracPart.x);
+    vec4 c1 = mix(c01, c11, fracPart.x);
+
+    return mix(c0, c1, fracPart.y);
+}
+
+// Bilinear interpolation sampling - currentFrame
+vec4 bilinearSampleCurrent(vec2 pos) {
+    ivec2 baseCoord = ivec2(floor(pos));
+    vec2 fracPart = fract(pos);
+
+    vec4 c00 = imageLoad(currentFrame, baseCoord);
+    vec4 c10 = imageLoad(currentFrame, baseCoord + ivec2(1, 0));
+    vec4 c01 = imageLoad(currentFrame, baseCoord + ivec2(0, 1));
+    vec4 c11 = imageLoad(currentFrame, baseCoord + ivec2(1, 1));
+
+    vec4 c0 = mix(c00, c10, fracPart.x);
+    vec4 c1 = mix(c01, c11, fracPart.x);
+
+    return mix(c0, c1, fracPart.y);
+}
+
+// Frame interpolation
+vec4 interpolateFrame(ivec2 coord, vec2 motion) {
+    vec2 prevPos = vec2(coord) - motion * pc.t;
+    vec2 nextPos = vec2(coord) + motion * (1.0 - pc.t);
+
+    if (prevPos.x < 0.0 || prevPos.x >= pc.renderSize.x ||
+        prevPos.y < 0.0 || prevPos.y >= pc.renderSize.y ||
+        nextPos.x < 0.0 || nextPos.x >= pc.renderSize.x ||
+        nextPos.y < 0.0 || nextPos.y >= pc.renderSize.y) {
+        return imageLoad(currentFrame, coord);
+    }
+
+    vec4 prevColor = bilinearSamplePrevious(prevPos);
+    vec4 nextColor = bilinearSampleCurrent(nextPos);
+
+    return mix(prevColor, nextColor, pc.t);
+}
+
+// Edge preservation
+float computeEdgeWeight(ivec2 coord) {
+    vec4 center = imageLoad(currentFrame, coord);
+
+    float edgeX = 0.0;
+    float edgeY = 0.0;
+
+    if (isValidCoord(coord + ivec2(1, 0))) {
+        vec4 right = imageLoad(currentFrame, coord + ivec2(1, 0));
+        edgeX = length(right.rgb - center.rgb);
+    }
+
+    if (isValidCoord(coord + ivec2(0, 1))) {
+        vec4 up = imageLoad(currentFrame, coord + ivec2(0, 1));
+        edgeY = length(up.rgb - center.rgb);
+    }
+
+    float edgeStrength = max(edgeX, edgeY);
+
+    return smoothstep(pc.edgeThreshold, pc.edgeThreshold * 2.0, edgeStrength);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+
+    if (coord.x >= int(pc.renderSize.x) || coord.y >= int(pc.renderSize.y)) {
+        return;
+    }
+
+    vec4 motionData = imageLoad(motionVectors, coord);
+    vec2 motion = motionData.xy * pc.motionVectorScale;
+
+    float conf = imageLoad(confidence, coord).r;
+
+    float occlusion = detectOcclusion(coord, motion);
+
+    float edgeWeight = computeEdgeWeight(coord);
+
+    vec4 interpolatedColor = interpolateFrame(coord, motion);
+
+    float blendWeight = conf * occlusion * (1.0 - edgeWeight * 0.5);
+
+    vec4 currentColor = imageLoad(currentFrame, coord);
+    vec4 finalColor = mix(currentColor, interpolatedColor, blendWeight);
+
+    memoryBarrierImage();
+    imageStore(generatedFrame, coord, finalColor);
+}

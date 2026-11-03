@@ -1,0 +1,168 @@
+﻿version: 1
+plan:
+  name: '全量代码审查 - FrameGeneration 项目'
+  max_concurrency: 5
+  max_consecutive_failures: 2
+  max_cycles: 3
+tasks:
+  - id: audit-cpp-core
+    title: '审查 C++ 核心模块 (vulkan_*, fsr_*_impl.cpp, render_*)'
+    prompt: '对 C:\Users\34730\Desktop\framegeneration\src\main\cpp 目录下的核心 C++ 文件进行全量审查，重点检查：
+1. 内存泄漏：资源创建后的错误路径清理
+2. 空指针：关键对象访问前的 null 检查
+3. 线程安全：共享状态访问的同步机制
+4. Vulkan API：错误处理和返回码检查
+5. 逻辑错误：条件判断、边界情况处理
+
+审查文件范围：
+- vulkan_*.cpp (vulkan_hook.cpp, vulkan_shared_image.cpp 等)
+- fsr*_impl.cpp (fsr_jni_impl.cpp, fsr3_interface_impl.cpp 等)
+- render_*.cpp (render_backends.cpp, render_target_manager.cpp 等)
+- bridge_utils.h, fsr4_onnx_inference.cpp/h
+
+对于每个发现的问题，请提供：
+- 文件路径和行号
+- 问题类型（P0 严重/P1 重要/P2 一般）
+- 具体问题描述
+- 修复建议
+
+输出格式：markdown 列表，分类为 P0/P1/P2 问题。只报告真实问题，不报告误报。
+'
+    assigned_to: code-reviewer
+    verified_by: verifier
+    verify_prompt: '验证审查结果的准确性：
+1. 检查每个 P0/P1 问题是否真实存在
+2. 验证行号是否准确
+3. 确认修复建议是否合理
+4. 检查是否有遗漏的重要问题
+不要重新审查，只验证审查质量。'
+    timeout_ms: 1800000
+  - id: audit-java-jni
+    title: '审查 Java JNI 层 (FSR3Manager.java, FSR3Native.java 等)'
+    prompt: '对 C:\Users\34730\Desktop\framegeneration\src\main\java 目录下的 Java 文件进行全量审查，重点检查：
+1. 线程安全：synchronized/volatile 的正确使用
+2. 空指针：native 对象访问前的 null 检查
+3. 资源泄漏：线程中断时的资源清理
+4. 输入验证：参数的合法性检查
+5. 异常处理：错误恢复和状态一致性
+
+审查文件范围：
+- FSR3Manager.java
+- FSR3Native.java
+- FSR3ErrorRecovery.java
+- FSR3Context.java
+- QualityMode.java, FSRVersion.java 等枚举类
+
+对于每个发现的问题，请提供：
+- 文件路径和行号
+- 问题类型（P0 严重/P1 重要/P2 一般）
+- 具体问题描述
+- 修复建议
+
+输出格式：markdown 列表，分类为 P0/P1/P2 问题。只报告真实问题，不报告误报。
+'
+    assigned_to: code-reviewer
+    verified_by: verifier
+    verify_prompt: '验证审查结果的准确性：
+1. 检查每个 P0/P1 问题是否真实存在
+2. 验证行号是否准确
+3. 确认修复建议是否合理
+4. 检查是否有遗漏的重要问题
+不要重新审查，只验证审查质量。'
+    timeout_ms: 1800000
+  - id: audit-fsr-impl
+    title: '审查 FSR 各版本实现 (fsr1_*, fsr2_*, fsr3_*, fsr4_*)'
+    prompt: '对 C:\Users\34730\Desktop\framegeneration\src\main\cpp\fsr* 目录下的 FSR 各版本实现进行全量审查，重点检查：
+1. API 实现完整性：是否实现了所有必需的接口
+2. 参数验证：输入参数的合法性检查
+3. 状态管理：上下文创建/销毁的正确性
+4. 错误处理：API 调用失败的恢复机制
+5. 性能：是否有不必要的内存分配或重复计算
+
+审查文件范围：
+- fsr1_official_api.cpp (FSR1 官方 API 实现)
+- fsr2_vulkan.cpp (FSR2 Vulkan 后端)
+- fsr3_temporal_framegen.cpp, fsr3_render_pipeline.cpp (FSR3 帧生成)
+- fsr4_dispatch.cpp, fsr4_vulkan_backend.cpp, fsr4_context.cpp (FSR4 神经 upscale)
+
+对于每个发现的问题，请提供：
+- 文件路径和行号
+- 问题类型（P0 严重/P1 重要/P2 一般）
+- 具体问题描述
+- 修复建议
+
+输出格式：markdown 列表，分类为 P0/P1/P2 问题。只报告真实问题，不报告误报。
+'
+    assigned_to: code-reviewer
+    verified_by: verifier
+    verify_prompt: '验证审查结果的准确性：
+1. 检查每个 P0/P1 问题是否真实存在
+2. 验证行号是否准确
+3. 确认修复建议是否合理
+4. 检查是否有遗漏的重要问题
+不要重新审查，只验证审查质量。'
+    timeout_ms: 1800000
+  - id: audit-shader
+    title: '审查 Shader/GLSL 代码 (shaders/ 目录)'
+    prompt: '对 C:\Users\34730\Desktop\framegeneration\src\main\resources\shaders 目录下的所有 Shader 代码进行全量审查，重点检查：
+1. 语法正确性：GLSL 语法和 Vulkan 兼容性
+2.  uniforms 和 samplers 的正确绑定
+3. 内存访问：越界和未初始化变量
+4. 计算精度：浮点数精度问题
+5. 优化空间：可以改进的地方
+
+审查文件范围：
+- shaders/ 目录下的所有 .glsl 和 .spv 文件
+- shaders/common/ 目录
+- shaders/fsr1/, shaders/fsr2/, shaders/fsr3/, shaders/fsr4/ 子目录
+
+对于每个发现的问题，请提供：
+- 文件路径
+- 问题类型（P0/P1/P2）
+- 具体问题描述
+- 修复建议
+
+输出格式：markdown 列表，分类为 P0/P1/P2 问题。只报告真实问题，不报告误报。
+'
+    assigned_to: code-reviewer
+    verified_by: verifier
+    verify_prompt: '验证审查结果的准确性：
+1. 检查每个 P0/P1 问题是否真实存在
+2. 验证文件路径是否准确
+3. 确认修复建议是否合理
+4. 检查是否有遗漏的重要问题
+不要重新审查，只验证审查质量。'
+    timeout_ms: 1800000
+  - id: audit-build
+    title: '审查构建系统/CMake (CMakeLists.txt, build.gradle 等)'
+    prompt: '对 C:\Users\34730\Desktop\framegeneration 项目的构建系统进行全量审查，重点检查：
+1. 依赖声明：所有外部库是否正确引入
+2. 平台适配：不同操作系统的构建配置
+3. 编译选项：优化级别、警告处理
+4. 文件组织：源码和资源的正确组织
+5. 构建产物：输出目录和命名规范
+
+审查文件范围：
+- CMakeLists.txt (根目录和子目录)
+- build.gradle / build.gradle.kts
+- gradle.properties
+- cmake/ 目录
+- settings.gradle
+
+对于每个发现的问题，请提供：
+- 文件路径
+- 问题类型（P0/P1/P2）
+- 具体问题描述
+- 修复建议
+
+输出格式：markdown 列表，分类为 P0/P1/P2 问题。只报告真实问题，不报告误报。
+'
+    assigned_to: code-reviewer
+    verified_by: verifier
+    verify_prompt: '验证审查结果的准确性：
+1. 检查每个 P0/P1 问题是否真实存在
+2. 验证文件路径是否准确
+3. 确认修复建议是否合理
+4. 检查是否有遗漏的重要问题
+不要重新审查，只验证审查质量。'
+    timeout_ms: 1800000
