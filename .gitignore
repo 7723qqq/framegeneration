@@ -134,3 +134,7 @@ project.json
 
 # Backups
 backups/
+
+# Broken git database kept for post-mortem (see AGENTS.md tech debt)
+.git.broken-orig/
+.git.broken-backup/
