@@ -7,7 +7,6 @@ import org.lwjgl.opengl.GL11;
 import com.framegeneration.config.FSR3Constants;
 import com.framegeneration.fsr3.FSR3Manager;
 import com.framegeneration.fsr3.FSR3Native;
-import com.framegeneration.fsr3.FSR3Renderer;
 import com.framegeneration.fsr3.FSR3Upscaler;
 import com.framegeneration.fsr3.performance.CounterInfo;
 import com.framegeneration.fsr3.performance.CounterResult;
@@ -146,15 +145,14 @@ public class FSR3PerformanceHUD {
 
         lastUpdateTime = currentTime;
 
-        FSR3Renderer renderer = FSR3Renderer.getInstance();
-        if (renderer != null && renderer.isInitialized()) {
-            currentFPS = renderer.getCurrentFPS();
+        FSR3Manager manager = FSR3Manager.getInstance();
+        if (manager != null && manager.isInitialized()) {
+            currentFPS = manager.getCurrentFPS();
             averageFPS = (currentFPS > 0) ? (EMA_ALPHA * currentFPS + (1.0f - EMA_ALPHA) * averageFPS) : averageFPS;
             frameTime = currentFPS > 0 ? 1000.0f / currentFPS : 0.0f;
-            renderScale = renderer.getRenderScale();
+            renderScale = manager.getRenderScale();
         }
 
-        FSR3Manager manager = FSR3Manager.getInstance();
         if (manager != null && manager.isInitialized()) {
             float[] upscalingStats = FSR3Upscaler.getUpscalingStats();
             if (upscalingStats != null && upscalingStats.length >= 1) {

@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.lang.reflect.Field;
 
-import com.framegeneration.fsr3.GLVulkanInterop;
+import com.framegeneration.fsr3.interop.GLInteropConstants;
 import com.framegeneration.util.ReflectionHelper;
 
 /**
@@ -299,23 +299,23 @@ public class FSR3GLVulkanInteropTest {
     @Test
     @DisplayName("Constants: GL layout constants match EXT spec values")
     void testGlLayoutConstants() {
-        assertEquals(0x958C, GLVulkanInterop.GL_LAYOUT_UNDEFINED_EXT);
-        assertEquals(0x958D, GLVulkanInterop.GL_LAYOUT_GENERAL_EXT);
-        assertEquals(0x958E, GLVulkanInterop.GL_LAYOUT_COLOR_ATTACHMENT_EXT);
-        assertEquals(0x9590, GLVulkanInterop.GL_LAYOUT_DEPTH_STENCIL_ATTACHMENT_EXT);
-        assertEquals(0x9596, GLVulkanInterop.GL_LAYOUT_RESOLVE_READ_ONLY_EXT);
-        assertEquals(0x958F, GLVulkanInterop.GL_LAYOUT_DEPTH_STENCIL_READ_ONLY_EXT);
-        assertEquals(0x9593, GLVulkanInterop.GL_LAYOUT_SHADER_READ_ONLY_EXT);
-        assertEquals(0x9594, GLVulkanInterop.GL_LAYOUT_TRANSFER_SRC_EXT);
-        assertEquals(0x9595, GLVulkanInterop.GL_LAYOUT_TRANSFER_DST_EXT);
+        assertEquals(0x958C, GLInteropConstants.GL_LAYOUT_UNDEFINED_EXT);
+        assertEquals(0x958D, GLInteropConstants.GL_LAYOUT_GENERAL_EXT);
+        assertEquals(0x958E, GLInteropConstants.GL_LAYOUT_COLOR_ATTACHMENT_EXT);
+        assertEquals(0x9590, GLInteropConstants.GL_LAYOUT_DEPTH_STENCIL_ATTACHMENT_EXT);
+        assertEquals(0x9596, GLInteropConstants.GL_LAYOUT_RESOLVE_READ_ONLY_EXT);
+        assertEquals(0x958F, GLInteropConstants.GL_LAYOUT_DEPTH_STENCIL_READ_ONLY_EXT);
+        assertEquals(0x9593, GLInteropConstants.GL_LAYOUT_SHADER_READ_ONLY_EXT);
+        assertEquals(0x9594, GLInteropConstants.GL_LAYOUT_TRANSFER_SRC_EXT);
+        assertEquals(0x9595, GLInteropConstants.GL_LAYOUT_TRANSFER_DST_EXT);
     }
 
     @Test
     @DisplayName("Constants: GL handle type constants match EXT spec values")
     void testGlHandleTypeConstants() {
-        assertEquals(0x9605, GLVulkanInterop.GL_HANDLE_TYPE_OPAQUE_WIN32_EXT);
-        assertEquals(0x9604, GLVulkanInterop.GL_HANDLE_TYPE_OPAQUE_FD_EXT);
-        assertEquals(0x960B, GLVulkanInterop.GL_HANDLE_TYPE_D3D12_FENCE_EXT);
+        assertEquals(0x9605, GLInteropConstants.GL_HANDLE_TYPE_OPAQUE_WIN32_EXT);
+        assertEquals(0x9604, GLInteropConstants.GL_HANDLE_TYPE_OPAQUE_FD_EXT);
+        assertEquals(0x960B, GLInteropConstants.GL_HANDLE_TYPE_D3D12_FENCE_EXT);
     }
 
     @Test
@@ -324,17 +324,17 @@ public class FSR3GLVulkanInteropTest {
         // Verify that all layout constants have unique values
         @SuppressWarnings("unused")
         int[] layouts = {
-            GLVulkanInterop.GL_LAYOUT_UNDEFINED_EXT,
-            GLVulkanInterop.GL_LAYOUT_GENERAL_EXT,
-            GLVulkanInterop.GL_LAYOUT_COLOR_ATTACHMENT_EXT,
-            GLVulkanInterop.GL_LAYOUT_DEPTH_STENCIL_ATTACHMENT_EXT,
-            GLVulkanInterop.GL_LAYOUT_RESOLVE_READ_ONLY_EXT,
-            GLVulkanInterop.GL_LAYOUT_DEPTH_STENCIL_READ_ONLY_EXT,
-            GLVulkanInterop.GL_LAYOUT_SHADER_READ_ONLY_EXT,
-            GLVulkanInterop.GL_LAYOUT_TRANSFER_SRC_EXT,
-            GLVulkanInterop.GL_LAYOUT_TRANSFER_DST_EXT,
-            GLVulkanInterop.GL_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_EXT,
-            GLVulkanInterop.GL_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_EXT
+            GLInteropConstants.GL_LAYOUT_UNDEFINED_EXT,
+            GLInteropConstants.GL_LAYOUT_GENERAL_EXT,
+            GLInteropConstants.GL_LAYOUT_COLOR_ATTACHMENT_EXT,
+            GLInteropConstants.GL_LAYOUT_DEPTH_STENCIL_ATTACHMENT_EXT,
+            GLInteropConstants.GL_LAYOUT_RESOLVE_READ_ONLY_EXT,
+            GLInteropConstants.GL_LAYOUT_DEPTH_STENCIL_READ_ONLY_EXT,
+            GLInteropConstants.GL_LAYOUT_SHADER_READ_ONLY_EXT,
+            GLInteropConstants.GL_LAYOUT_TRANSFER_SRC_EXT,
+            GLInteropConstants.GL_LAYOUT_TRANSFER_DST_EXT,
+            GLInteropConstants.GL_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_EXT,
+            GLInteropConstants.GL_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_EXT
         };
         for (int i = 0; i < layouts.length; i++) {
             for (int j = i + 1; j < layouts.length; j++) {

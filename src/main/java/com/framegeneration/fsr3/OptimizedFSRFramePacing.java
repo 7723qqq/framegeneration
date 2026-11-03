@@ -8,6 +8,7 @@ import com.framegeneration.fsr3.OptimizedFSRConfig.PendingFrame;
 import com.framegeneration.fsr3.FramePacingAnalyzer;
 import com.framegeneration.fsr3.FSR3ValidationSystem;
 import com.framegeneration.fsr3.fallback.SmartFallbackManager;
+import com.framegeneration.fsr3.interop.GLInteropConstants;
 
 /**
  * Adaptive frame pacing and pending-frame queue management for the optimized FSR pipeline.
@@ -337,7 +338,7 @@ public class OptimizedFSRFramePacing {
                 try {
                     if (frame.glFSRCompleteSem != 0) {
                         config.getInterop().waitSemaphore(frame.glFSRCompleteSem, frame.glOutputTexture,
-                                GLVulkanInterop.GL_LAYOUT_SHADER_READ_ONLY_EXT);
+                                GLInteropConstants.GL_LAYOUT_SHADER_READ_ONLY_EXT);
                     }
 
                     blitToScreen.run();
