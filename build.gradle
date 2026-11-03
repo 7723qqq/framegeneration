@@ -45,7 +45,6 @@ minecraft {
             property 'mixin.env.remapRefMap', 'true'
             property 'mixin.env.refMapRemappingFile', 'build/mixin-refmap.json'
             arg '-mixin.config=mixins.framegeneration.json'
-            arg '-mixin.config=framegeneration.mixins.json'
             mods {
                 framegeneration {
                     source sourceSets.main
@@ -69,7 +68,6 @@ minecraft {
 mixin {
     add sourceSets.main, "framegeneration.refmap.json"
     config "mixins.framegeneration.json"
-    config "framegeneration.mixins.json"
     debug.exportFilter = project.hasProperty('mixinDebug') ? '.*' : ''
 }
 
@@ -193,7 +191,7 @@ tasks.withType(Jar) {
             'Implementation-Title': 'FSR3 Mod',
             'Implementation-Version': project.version,
             'Implementation-Vendor': 'FSR3 Team',
-            'MixinConfigs': 'mixins.framegeneration.json,framegeneration.mixins.json'
+            'MixinConfigs': 'mixins.framegeneration.json'
         )
     }
 }
