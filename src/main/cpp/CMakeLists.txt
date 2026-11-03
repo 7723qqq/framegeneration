@@ -208,9 +208,14 @@ option(FSR_WARNINGS_AS_ERRORS "Treat project compiler warnings as errors" OFF)
 if(EXISTS "${ONNXRUNTIME_INCLUDE_DIR}/onnxruntime_cxx_api.h")
     set(ONNXRUNTIME_FOUND TRUE)
     message(STATUS "ONNX Runtime found at: ${ONNXRUNTIME_DIR}")
+    message(STATUS "FSR4 AI upscaling: ENABLED (ONNX Runtime inference compiled in)")
 else()
     set(ONNXRUNTIME_FOUND FALSE)
-    message(STATUS "ONNX Runtime not found, FSR4 AI inference will use fallback mode")
+    message(WARNING
+        "ONNX Runtime not found at ${ONNXRUNTIME_DIR}\n"
+        "  FSR4 ML upscaling will NOT run real inference: fsr4_onnx_inference.cpp is "
+        "compiled out (USE_ONNXRUNTIME undefined) and the runtime falls back to the "
+        "non-ML path. Place the ONNX Runtime SDK at external/onnxruntime to enable it.")
 endif()
 
 if(ONNXRUNTIME_FOUND)
@@ -237,10 +242,21 @@ if(WIN32)
             set(ENV{WindowsSdkDir} "${_windows_sdk_dir}")
         endif()
     endif()
+
+    # Normalise the SDK root into a CMake variable. Environment values coming
+    # from vcvarsall carry a trailing separator, which previously produced
+    # "${Root}Include/..." -- i.e. "...Kits\10\Include" concatenated without a
+    # separator -- and silently poisoned the whole include list.
+    set(_win_sdk_root "$ENV{WindowsSdkDir}")
+    if(_win_sdk_root)
+        file(TO_CMAKE_PATH "${_win_sdk_root}" _win_sdk_root)
+        string(REGEX REPLACE "/+$" "" _win_sdk_root "${_win_sdk_root}")
+    endif()
+
     # Fix WindowsSDKVersion if empty or just backslash
     if(NOT DEFINED ENV{WindowsSDKVersion} OR "$ENV{WindowsSDKVersion}" STREQUAL "" OR "$ENV{WindowsSDKVersion}" STREQUAL "\\")
         find_path(_windows_sdk_ver NAMES um PATHS
-            "$ENV{WindowsSdkDir}/Include"
+            "${_win_sdk_root}/Include"
             DOC "Windows SDK version directory"
         )
         if(_windows_sdk_ver)
@@ -248,15 +264,35 @@ if(WIN32)
             set(ENV{WindowsSDKVersion} "${_sdk_ver_name}/")
         endif()
     endif()
+
+    set(_win_sdk_ver "$ENV{WindowsSDKVersion}")
+    # Values exported by vcvarsall end with a separator, and it can be either
+    # '\' or '/'. Strip both, then reject anything that is not a bare version
+    # number so a malformed value cannot leak into the include path.
+    string(REGEX REPLACE "[/\\\\]+$" "" _win_sdk_ver "${_win_sdk_ver}")
+    if(NOT _win_sdk_ver MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$")
+        message(WARNING "Unexpected WindowsSDKVersion '${_win_sdk_ver}', falling back to directory scan")
+        file(GLOB _sdk_ver_dirs RELATIVE "${_win_sdk_root}/Include" "${_win_sdk_root}/Include/*")
+        list(SORT _sdk_ver_dirs COMPARE NATURAL ORDER DESCENDING)
+        list(GET _sdk_ver_dirs 0 _win_sdk_ver)
+    endif()
+
+    if(_win_sdk_root AND _win_sdk_ver)
+        set(_win_sdk_inc "${_win_sdk_root}/Include/${_win_sdk_ver}")
+        message(STATUS "Windows SDK include root: ${_win_sdk_inc}")
+    else()
+        set(_win_sdk_inc "")
+        message(WARNING "Windows SDK include path could not be determined; some native headers may be unavailable")
+    endif()
 endif()
 
 # Global include directories: only paths NOT already covered by fsr_shared's target_include_directories.
 # fsr_shared propagates: CMAKE_SOURCE_DIR, FFX_OFFICIAL_DIR/*, GLM_DIR, JNI, Vulkan, Windows SDK base.
 include_directories(
     # Windows SDK extra sub-directories (not in fsr_shared)
-    $ENV{WindowsSdkDir}Include/$ENV{WindowsSDKVersion}um
-    $ENV{WindowsSdkDir}Include/$ENV{WindowsSDKVersion}um/GL
-    $ENV{WindowsSdkDir}Include/$ENV{WindowsSDKVersion}shared
+    ${_win_sdk_inc}/um
+    ${_win_sdk_inc}/um/GL
+    ${_win_sdk_inc}/shared
 
     # Project native include (not in fsr_shared)
     # NOTE: Do NOT add include/FidelityFX globally — it would shadow the
@@ -267,7 +303,6 @@ include_directories(
     # FSR4 module headers (not in fsr_shared)
     ${CMAKE_SOURCE_DIR}/fsr4
     ${CMAKE_SOURCE_DIR}/official/components/fsr4
-
     ${ONNXRUNTIME_INCLUDE_DIR}
 )
 
@@ -391,8 +426,14 @@ if (TARGET build_ffx_shaders)
 endif()
 
 # Link library directories
+if(_win_sdk_root AND _win_sdk_ver)
+    set(_win_sdk_lib "${_win_sdk_root}/Lib/${_win_sdk_ver}/um/x64")
+else()
+    set(_win_sdk_lib "")
+endif()
+
 link_directories(
-    $ENV{WindowsSdkDir}Lib/$ENV{WindowsSDKVersion}/um/x64
+    ${_win_sdk_lib}
     ${CMAKE_SOURCE_DIR}/lib
     $ENV{VULKAN_SDK}/Lib
 )
@@ -421,7 +462,7 @@ set(SOURCES
     fsr3_resource_manager.cpp
     fsr3_motion_vector_generator.cpp
     glslang_compiler.cpp
-    fsr3_integration_manager.cpp
+
     # REMOVED: hybrid_fsr4_impl.cpp — entire file was dead code.
     #   3 PascalCase JNI functions (BlendFSR4Outputs, DispatchFSR3Upscale, DispatchFSR3UpscaleComplete)
     #   could never be linked by JVM (Java uses camelCase). Internal helpers
@@ -429,8 +470,15 @@ set(SOURCES
     #   called by the dead JNI functions. createLightweightNNPipelineInternal(1-arg) was never
     #   called — the 5-arg version in fsr_jni_fsr4.cpp is the canonical implementation.
     #   Archived to archived_cpp/.
+    #
+    # EXCLUDED from the build (retained on disk for reference only):
+    #   fsr3_integration_manager.cpp  — no translation unit includes its header and no
+    #     symbol from it is referenced. The live FSR3 managers are fsr3_core_manager
+    #     (context/config) and fsr3_manager (pipeline).
+    #   render_backend_manager.cpp    — zero includers, zero symbol references.
+    #     render_backends.cpp is the backend registry actually used by
+    #     fsr3_render_pipeline, so it stays in the build.
     render_backends.cpp
-    render_backend_manager.cpp
     ffx_vulkan_backend.cpp
     fsr_debug_utils.cpp
 
@@ -722,9 +770,16 @@ if(FSR_ENABLE_FFX_OFFICIAL_SOURCE AND EXISTS "${FFX_OFFICIAL_DIR}/src/components
     endif()
 else()
     if(FSR_ENABLE_FFX_OFFICIAL_SOURCE)
-        message(STATUS "FFX Official SDK: DISABLED (sources not found in fidelityfx-official/)")
+        message(WARNING
+            "FFX Official SDK: ENABLED in configuration but sources are MISSING from "
+            "${FFX_OFFICIAL_DIR}/src/components/fsr1/ffx_fsr1.cpp\n"
+            "  The vendored FidelityFX sources will not be compiled.")
     else()
-        message(STATUS "FFX Official SDK: DISABLED (FSR_ENABLE_FFX_OFFICIAL_SOURCE=OFF)")
+        message(WARNING
+            "FFX Official SDK: NOT COMPILED (FSR_ENABLE_FFX_OFFICIAL_SOURCE=OFF)\n"
+            "  The 78 vendored sources under fidelityfx-official/ are excluded. "
+            "FFX entry points resolve against the prebuilt libraries in lib/ instead. "
+            "Set -DFSR_ENABLE_FFX_OFFICIAL_SOURCE=ON to build from the vendored tree.")
     endif()
 endif()
 
@@ -801,7 +856,7 @@ set(HEADERS
 
     # 
     render_backend.h
-    render_backend_manager.h
+    # render_backend_manager.h — excluded from the build (see SOURCES note)
     vulkan_context.h
     vulkan_resource_manager.h
     vulkan_swapchain.h
@@ -835,7 +890,7 @@ set(HEADERS
     fsr3_command_manager.h
 
     # 
-    fsr3_integration_manager.h
+    # fsr3_integration_manager.h — excluded from the build (see SOURCES note)
     fsr3_sdk_integration.h
     fsr3_native.h
     fsr3_real_implementation.h
@@ -871,7 +926,7 @@ target_include_directories(fsr_shared PUBLIC
     ${JNI_INCLUDE_DIRS}
     ${Vulkan_INCLUDE_DIRS}
     $ENV{VULKAN_SDK}/Include
-    $ENV{WindowsSdkDir}Include/$ENV{WindowsSDKVersion}
+    ${_win_sdk_inc}
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/include
     ${FFX_OFFICIAL_DIR}/include
