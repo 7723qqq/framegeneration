@@ -1493,27 +1493,27 @@ public class FSR3Native {
             // utility class — prevent instantiation
         }
 
-        public static float[] getStats(long h) { return FSR3NativeCompat.Safe.getStats(h); }
-        public static float[] getStats() { return FSR3NativeCompat.Safe.getStats(); }
-        public static float[] getJitterOffset(long h, int fi) { return FSR3NativeCompat.Safe.getJitterOffset(h, fi); }
-        public static String getLastError() { return FSR3NativeCompat.Safe.getLastError(); }
-        public static String getVersion() { return FSR3NativeCompat.Safe.getVersion(); }
-        public static boolean isLoaded() { return FSR3NativeCompat.Safe.isLoaded(); }
-        public static boolean isFSR4Supported() { return FSR3NativeCompat.Safe.isFSR4Supported(); }
-        public static boolean isFrameGenerationSupported() { return FSR3NativeCompat.Safe.isFrameGenerationSupported(); }
-        public static boolean isUpscaleSupported() { return FSR3NativeCompat.Safe.isUpscaleSupported(); }
-        public static boolean dispatchFSR3(long h, long c, long d, long m, long o) { return FSR3NativeCompat.Safe.dispatchFSR3(h, c, d, m, o); }
-        public static boolean dispatchUpscale(long c, long d, long m, long o, float jx, float jy, int fi) { return FSR3NativeCompat.Safe.dispatchUpscale(c, d, m, o, jx, jy, fi); }
-        public static void setSharpness(long h, float s) { FSR3NativeCompat.Safe.setSharpness(h, s); }
-        public static void resetHistory() { FSR3NativeCompat.Safe.resetHistory(); }
-        public static long[] initializeVulkanBackend() { return FSR3NativeCompat.Safe.initializeVulkanBackend(); }
-        public static long createFSR3Context(long vi, long pd, long dv, int rw, int rh, int dw, int dh, boolean fg) { return FSR3NativeCompat.Safe.createFSR3Context(vi, pd, dv, rw, rh, dw, dh, fg); }
-        public static void destroyFSR3Context(long h) { FSR3NativeCompat.Safe.destroyFSR3Context(h); }
-        public static boolean dispatchFSR3WithReactive(long h, long c, long d, long mv, long rm, long o) { return FSR3NativeCompat.Safe.dispatchFSR3WithReactive(h, c, d, mv, rm, o); }
-        public static boolean waitDeviceIdle(long d) { return FSR3NativeCompat.Safe.waitDeviceIdle(d); }
-        public static boolean initializeSwapChain(long wh, int w, int h, boolean vs) { return FSR3NativeCompat.Safe.initializeSwapChain(wh, w, h, vs); }
-        public static boolean recreateSwapChainWithResult(int w, int h) { return FSR3NativeCompat.Safe.recreateSwapChainWithResult(w, h); }
-        public static long importGLTexture(long h, int tid, int w, int hgt, int fmt, long sh) { return FSR3NativeCompat.Safe.importGLTexture(h, tid, w, hgt, fmt, sh); }
+        public static float[] getStats(long h) { return SafeNative.getStats(h); }
+        public static float[] getStats() { return SafeNative.getStats(); }
+        public static float[] getJitterOffset(long h, int fi) { return SafeNative.getJitterOffset(h, fi); }
+        public static String getLastError() { return SafeNative.getLastError(); }
+        public static String getVersion() { return SafeNative.getVersion(); }
+        public static boolean isLoaded() { return SafeNative.isLoaded(); }
+        public static boolean isFSR4Supported() { return SafeNative.isFSR4Supported(); }
+        public static boolean isFrameGenerationSupported() { return SafeNative.isFrameGenerationSupported(); }
+        public static boolean isUpscaleSupported() { return SafeNative.isUpscaleSupported(); }
+        public static boolean dispatchFSR3(long h, long c, long d, long m, long o) { return SafeNative.dispatchFSR3(h, c, d, m, o); }
+        public static boolean dispatchUpscale(long c, long d, long m, long o, float jx, float jy, int fi) { return SafeNative.dispatchUpscale(c, d, m, o, jx, jy, fi); }
+        public static void setSharpness(long h, float s) { SafeNative.setSharpness(h, s); }
+        public static void resetHistory() { SafeNative.resetHistory(); }
+        public static long[] initializeVulkanBackend() { return SafeNative.initializeVulkanBackend(); }
+        public static long createFSR3Context(long vi, long pd, long dv, int rw, int rh, int dw, int dh, boolean fg) { return SafeNative.createFSR3Context(vi, pd, dv, rw, rh, dw, dh, fg); }
+        public static void destroyFSR3Context(long h) { SafeNative.destroyFSR3Context(h); }
+        public static boolean dispatchFSR3WithReactive(long h, long c, long d, long mv, long rm, long o) { return SafeNative.dispatchFSR3WithReactive(h, c, d, mv, rm, o); }
+        public static boolean waitDeviceIdle(long d) { return SafeNative.waitDeviceIdle(d); }
+        public static boolean initializeSwapChain(long wh, int w, int h, boolean vs) { return SafeNative.initializeSwapChain(wh, w, h, vs); }
+        public static boolean recreateSwapChainWithResult(int w, int h) { return SafeNative.recreateSwapChainWithResult(w, h); }
+        public static long importGLTexture(long h, int tid, int w, int hgt, int fmt, long sh) { return SafeNative.importGLTexture(h, tid, w, hgt, fmt, sh); }
     }
 
     private static native float[] nativeGetStats(long contextHandle);

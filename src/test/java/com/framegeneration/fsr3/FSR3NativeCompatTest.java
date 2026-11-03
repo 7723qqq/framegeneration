@@ -474,7 +474,7 @@ public class FSR3NativeCompatTest {
     @Test
     @DisplayName("Safe inner class: final utility class with private constructor")
     void testSafeInnerClassStructure() throws Exception {
-        Class<?> safeClass = FSR3NativeCompat.Safe.class;
+        Class<?> safeClass = FSR3Native.Safe.class;
 
         assertTrue(Modifier.isFinal(safeClass.getModifiers()),
             "Safe should be final");
@@ -490,53 +490,53 @@ public class FSR3NativeCompatTest {
     @DisplayName("Safe inner class: all methods are public static with correct return types")
     void testSafeInnerClassMethods() throws NoSuchMethodException {
         assertEquals(float[].class,
-            FSR3NativeCompat.Safe.class.getMethod("getStats", long.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("getStats", long.class).getReturnType());
         assertEquals(float[].class,
-            FSR3NativeCompat.Safe.class.getMethod("getStats").getReturnType());
+            FSR3Native.Safe.class.getMethod("getStats").getReturnType());
         assertEquals(float[].class,
-            FSR3NativeCompat.Safe.class.getMethod("getJitterOffset", long.class, int.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("getJitterOffset", long.class, int.class).getReturnType());
         assertEquals(String.class,
-            FSR3NativeCompat.Safe.class.getMethod("getLastError").getReturnType());
+            FSR3Native.Safe.class.getMethod("getLastError").getReturnType());
         assertEquals(String.class,
-            FSR3NativeCompat.Safe.class.getMethod("getVersion").getReturnType());
+            FSR3Native.Safe.class.getMethod("getVersion").getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("isLoaded").getReturnType());
+            FSR3Native.Safe.class.getMethod("isLoaded").getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("isFSR4Supported").getReturnType());
+            FSR3Native.Safe.class.getMethod("isFSR4Supported").getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("isFrameGenerationSupported").getReturnType());
+            FSR3Native.Safe.class.getMethod("isFrameGenerationSupported").getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("isUpscaleSupported").getReturnType());
+            FSR3Native.Safe.class.getMethod("isUpscaleSupported").getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("dispatchFSR3", long.class, long.class, long.class, long.class, long.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("dispatchFSR3", long.class, long.class, long.class, long.class, long.class).getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("dispatchUpscale", long.class, long.class, long.class, long.class, float.class, float.class, int.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("dispatchUpscale", long.class, long.class, long.class, long.class, float.class, float.class, int.class).getReturnType());
         assertEquals(void.class,
-            FSR3NativeCompat.Safe.class.getMethod("setSharpness", long.class, float.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("setSharpness", long.class, float.class).getReturnType());
         assertEquals(void.class,
-            FSR3NativeCompat.Safe.class.getMethod("resetHistory").getReturnType());
+            FSR3Native.Safe.class.getMethod("resetHistory").getReturnType());
         assertEquals(long[].class,
-            FSR3NativeCompat.Safe.class.getMethod("initializeVulkanBackend").getReturnType());
+            FSR3Native.Safe.class.getMethod("initializeVulkanBackend").getReturnType());
         assertEquals(long.class,
-            FSR3NativeCompat.Safe.class.getMethod("createFSR3Context", long.class, long.class, long.class, int.class, int.class, int.class, int.class, boolean.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("createFSR3Context", long.class, long.class, long.class, int.class, int.class, int.class, int.class, boolean.class).getReturnType());
         assertEquals(void.class,
-            FSR3NativeCompat.Safe.class.getMethod("destroyFSR3Context", long.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("destroyFSR3Context", long.class).getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("dispatchFSR3WithReactive", long.class, long.class, long.class, long.class, long.class, long.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("dispatchFSR3WithReactive", long.class, long.class, long.class, long.class, long.class, long.class).getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("waitDeviceIdle", long.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("waitDeviceIdle", long.class).getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("initializeSwapChain", long.class, int.class, int.class, boolean.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("initializeSwapChain", long.class, int.class, int.class, boolean.class).getReturnType());
         assertEquals(boolean.class,
-            FSR3NativeCompat.Safe.class.getMethod("recreateSwapChainWithResult", int.class, int.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("recreateSwapChainWithResult", int.class, int.class).getReturnType());
         assertEquals(long.class,
-            FSR3NativeCompat.Safe.class.getMethod("importGLTexture", long.class, int.class, int.class, int.class, int.class, long.class).getReturnType());
+            FSR3Native.Safe.class.getMethod("importGLTexture", long.class, int.class, int.class, int.class, int.class, long.class).getReturnType());
     }
 
     @Test
     @DisplayName("Safe inner class: verify all methods are static")
     void testSafeInnerClassMethodsAllStatic() {
-        for (Method m : FSR3NativeCompat.Safe.class.getDeclaredMethods()) {
+        for (Method m : FSR3Native.Safe.class.getDeclaredMethods()) {
             assertTrue(Modifier.isStatic(m.getModifiers()),
                 "Safe." + m.getName() + " should be static");
         }
@@ -565,7 +565,7 @@ public class FSR3NativeCompatTest {
     @Test
     @DisplayName("Safe inner class: total public static method count matches expected")
     void testSafeMethodCount() {
-        long safeMethodCount = Arrays.stream(FSR3NativeCompat.Safe.class.getDeclaredMethods())
+        long safeMethodCount = Arrays.stream(FSR3Native.Safe.class.getDeclaredMethods())
             .filter(m -> Modifier.isPublic(m.getModifiers()))
             .filter(m -> Modifier.isStatic(m.getModifiers()))
             .count();
