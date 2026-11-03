@@ -1,6 +1,6 @@
 # AGENTS.md — FrameGeneration 项目指南
 
-> 最后更新：2026-09-03（依据 AMD 官方 GPUOpen / FSR SDK 规范 与 Minecraft Forge 官方文档重写）
+> 最后更新：2026-11-04（重构后同步：Mixin 数量、文件/行数、CMake 排除项、原生依赖状态）
 
 ## 项目身份
 
@@ -8,7 +8,7 @@ Minecraft Forge 1.20.1 模组（id=`framegeneration`），将 AMD FidelityFX Sup
 
 - **License**: MIT
 
-- **版本**: 1.2.1（定义于 `gradle.properties` + `FSR3Constants.MOD_VERSION`；C++ 侧 `fsr3_constants.h` 仍为 1.2.0，见技术债）
+- **版本**: 1.2.1，三处一致（`gradle.properties`、`FSR3Constants.MOD_VERSION`、C++ `fsr3_constants.h`）；JNI `getVersion`="3.1.5"、`getFSR3Version`="FSR3 v3.1.5"
 
 - **平台**: Windows-only（MSVC 17 2022 + Vulkan 1.4.x + OpenGL 4.5 互操作）
 
@@ -32,16 +32,16 @@ AMD GPUOpen 现行规范（来源：gpuopen.com/fidelityfx-super-resolution-3、
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│ Java 层（src/main/java/，172 个文件）                  │
+│ Java 层（src/main/java/，157 个文件，约 4.7 万行）      │
 │  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐ │
 │  │ Mixin 钩子    │  │ FSR 管理器    │  │ JNI 桥       │ │
-│  │ (16 个类)     │  │ fsr3/ fsr/   │  │ FSR3Native  │ │
+│  │ (14 个类)     │  │ fsr3/ fsr/   │  │ FSR3Native  │ │
 │  └──────────────┘  └──────────────┘  └──────┬──────┘ │
 └─────────────────────────────────────────────┼────────┘
                                               │ JNI
 ┌─────────────────────────────────────────────┼────────┐
-│ C++ 原生层（src/main/cpp/，~287 个 .cpp）     │        │
-│  JNI 模块 fsr_jni_*.cpp（35+）               │        │
+│ C++ 原生层（src/main/cpp/，151 个顶层 .cpp）  │        │
+│  JNI 模块 fsr_jni_*.cpp（41 个文件）          │        │
 │  Vulkan 后端 + GL 互操作 + FSR3/FSR4 核心     │        │
 │  AMD FidelityFX 源码（fidelityfx-official/）  │        │
 └──────────────────────────────────────────────────────┘
@@ -56,12 +56,12 @@ AMD GPUOpen 现行规范（来源：gpuopen.com/fidelityfx-super-resolution-3、
 | `com.framegeneration.fsr3`         | 核心（FSR3/统一 FSR1-4）                                                 | `FSR3Native.java`（JNI 桥）、`FSR3GLVulkanInterop.java`、`FSR3Manager.java`、`OptimizedFSRConfig/FramePacing/RenderLoop.java` |
 | `com.framegeneration.fsr3.interop` | GL-Vulkan 互操作支撑                                                    | `GLInteropConfig.java`、`GLInteropSemaphore.java`、`GLVulkanValidator.java`                                               |
 | `com.framegeneration.fsr3.*`       | depth / fallback / fsr4 / reactive / performance / coordinator 等子包 | 按功能分包                                                                                                                   |
-| `com.framegeneration.mixin`        | 16 个 Mixin（15 + OfficialFSRIntegration）                            | `MixinLevelRenderer`、`MixinGuiGraphics` 等                                                                               |
+| `com.framegeneration.mixin`        | 14 个 Mixin（单一 `mixins.framegeneration.json`）                       | `MixinLevelRenderer`、`MixinGuiGraphics` 等                                                                               |
 | `com.framegeneration.util`         | 工具                                                                 | `ReflectionHelper`、`ShaderResourceExtractor` 等                                                                          |
 
 ### C++ 层要点
 
-- **JNI 模块**：`fsr_jni_*.cpp` 35+ 个主题模块 + `fsr_jni_impl.cpp`（纯协调，无 JNI 函数）。新 JNI 加进对应主题模块，**禁止**写回 `fsr_jni_impl.cpp`。
+- **JNI 模块**：`fsr_jni_*.cpp` 共 41 个文件（含 2 个头文件），加 `fsr_jni_impl.cpp`（纯协调，无 JNI 函数）。新 JNI 加进对应主题模块，**禁止**写回 `fsr_jni_impl.cpp`。
 
 - **全局状态唯一权威**：`fsr_jni_shared_globals.h`（FencePool / CommandBufferPool / HistoryBufferPool / UICompositeResources）。
 
@@ -69,15 +69,20 @@ AMD GPUOpen 现行规范（来源：gpuopen.com/fidelityfx-super-resolution-3、
 
 - **FSR4**：`fsr4/` 子目录 + `fsr4_ml_impl.cpp` + ONNX 推理（`fsr4_onnx_inference.cpp`）。
 
-- **已知超大文件**：`fsr3_zerocopy_impl.cpp`（约 3500 行）为全项目最大单体，后续拆分目标（见技术债）。
+- **已知超大文件**：`fsr3_zerocopy_impl.cpp`（4081 行）为全项目最大单体，后续拆分目标（见技术债）。
 
 ### Mixin 注册
 
-- `mixins.framegeneration.json` — 15 个 client mixin
-
-- `framegeneration.mixins.json` — 1 个 client mixin（`MixinOfficialFSRIntegration`）
+- `mixins.framegeneration.json` — 14 个 client mixin（唯一注册文件）
 
 - 全部使用 `@Inject`（未用 `@Overwrite`），`conformVisibility: true`，`defaultRequire: 1`
+
+- `GameRenderer.render` 上有两个注入器，注入点互不覆盖：
+  `MixinGameRenderer`（priority 800，HEAD/RETURN 帧首尾 FSR 生命周期）与
+  `MixinUISeparation`（priority 850，RETURN 之后把 UI 合成到主渲染目标）
+
+- `LevelRenderer.renderLevel` 只由一个 mixin 注入：`MixinLevelRenderer`
+  在同一次 HEAD/RETURN 里完成 reactive mask 与运动矢量的收集
 
 ## 构建
 
@@ -172,26 +177,31 @@ ctest -C Release --output-on-failure
 | 文件                                                                | 作用                                                                               |
 | ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `gradle.properties`                                               | 版本矩阵：`mod_version=1.2.1`、`forge_version=47.4.16`、`minecraft_version=1.20.1`      |
-| `build.gradle`                                                    | ForgeGradle 6.0.24；Error Prone 已禁用（Guava 31/32 冲突）；`-PskipNative=true` 跳过 native |
-| `src/main/cpp/CMakeLists.txt`                                     | 原生构建（C++20、VS2022 自动探测、Vulkan SDK 探测、测试开关 `FSR_BUILD_TESTS`）                     |
+| `settings.gradle`                                                 | pluginManagement 镜像仓库（Aliyun），用于解析 ErrorProne 等插件                       |
+| `build.gradle`                                                    | ForgeGradle 6.0.24；Error Prone 编译选项已禁用（Guava 31/32 冲突）；`-PskipNative=true` 跳过 native |
+| `src/main/cpp/CMakeLists.txt`                                     | 原生构建（C++20、VS 自动探测、Vulkan SDK 探测、测试开关 `FSR_BUILD_TESTS`）            |
 | `src/main/java/com/framegeneration/FSR3Mod.java`                  | `@Mod` 入口                                                                        |
-| `src/main/java/com/framegeneration/fsr3/FSR3Native.java`          | JNI 桥（1091 行，含 12 个内部 Facade）                                                    |
-| `src/main/java/com/framegeneration/fsr3/FSR3GLVulkanInterop.java` | 零拷贝 GL-Vulkan 互操作（952 行）                                                         |
+| `src/main/java/com/framegeneration/fsr3/FSR3Native.java`          | JNI 桥（1530 行，含 12 个内部 Facade）                                                  |
+| `src/main/java/com/framegeneration/fsr3/FSR3NativeCompat.java`    | 带守卫的兼容层（593 行，null handle / UnsatisfiedLinkError 兜底）                        |
+| `src/main/java/com/framegeneration/fsr3/FSR3GLVulkanInterop.java` | 零拷贝 GL-Vulkan 互操作（1153 行）                                                        |
+| `src/main/java/com/framegeneration/fsr3/interop/GLInteropConstants.java` | GL_EXT_external_objects 布局 / 句柄常量（唯一出处）                                |
 | `src/main/cpp/fsr_jni_impl.cpp`                                   | JNI 协调文件（无 JNI 函数）                                                               |
 | `src/main/cpp/fsr_jni_shared_globals.h`                           | 同步原语池唯一权威定义                                                                      |
-| `src/main/resources/mixins.framegeneration.json`                  | Mixin 主配置（15 client）                                                             |
+| `src/main/resources/mixins.framegeneration.json`                  | Mixin 主配置（14 client，唯一注册文件）                                                    |
+| `src/main/cpp/NATIVE_STATUS.md`                                   | 原生层实际状态：哪些编译、哪些排除、依赖缺失的后果                                          |
 
 ## 技术债（当前已知）
 
-1. **版本号三处分裂**：`gradle.properties`/`FSR3Constants`=1.2.1，C++ `fsr3_constants.h`=1.2.0；JNI `getVersion`="3.0.4"、`getFSR3Version`="FSR3 v3.0" 与 `fsr3_real/complete_implementation` "FSR3 v3.1.5" 不一致。应统一成构建时单点注入。
-2. **分发形态与官方相悖**：官方 FidelityFX SDK 2.0+ 强制预构建签名 DLL；项目仍静态链接本地编译 FFX 静态库。
-3. **`fsr3_zerocopy_impl.cpp`** **约 3500 行**：全项目最大单体，阅读与维护成本高，建议拆分。
-4. **死代码**：`zerocopy_degradation_manager.{h,cpp}`（`SmartDegradationManager` 无任何调用点）；`fsr3_real_implementation.*`/`fsr3_complete_implementation.*` 已在 CMake 禁用但头文件残留。
-5. **仓库卫生**：`参考mod/superresolution-dev/` 第三方项目源码被 git 跟踪；工作区含未跟踪大二进制 `renderdoc0.dll`。建议 `git rm -r --cached` + gitignore。
-6. **硬编码 shader 清单**：`ShaderResourceExtractor.java` 硬编码 39 个 .spv 文件名，与 C++ `LoadSPIRVFile` 靠人工同步；改名即静默失败。
-7. **超大 Java 文件**：`FSR3Native`(1091)、`FSR3GLVulkanInterop`(952)、`FSRRenderer`(867)，阅读与维护成本高。
-8. **MixinGuiGraphics HEAD/TAIL 无 finally 语义**：`drawManaged` 中途异常会使 UI separation FBO 状态残留。
+1. **分发形态与官方相悖**：官方 FidelityFX SDK 2.0+ 强制预构建签名 DLL；项目仍静态链接本地编译 FFX 静态库（`src/main/cpp/lib/`）。
+2. **`fsr3_zerocopy_impl.cpp` 4081 行**：全项目最大单体，阅读与维护成本高，建议拆分。
+3. **死代码（文件级）**：`zerocopy_degradation_manager.{h,cpp}`（`SmartDegradationManager` 无调用点）；`fsr3_real_implementation.*` / `fsr3_complete_implementation.*` 已从 CMake 排除但头文件残留。
+4. **CMake 排除项**：`fsr3_integration_manager.cpp` 与 `render_backend_manager.cpp` 零引用，已移出 `SOURCES` 并在 `CMakeLists.txt` 中注明；如需启用需先接回调用链。
+5. **可选依赖缺失时不再静默**：`external/onnxruntime` 缺失导致 FSR4 走非 ML 回退，`FSR_ENABLE_FFX_OFFICIAL_SOURCE=OFF` 导致 vendored 源码不编译——两者现均为 CMake `WARNING`，详见 `NATIVE_STATUS.md`。
+6. **硬编码 shader 清单**：`ShaderResourceExtractor.java` 硬编码 .spv 文件名列表，与 C++ `LoadSPIRVFile` 靠人工同步；改名即静默失败。
+7. **超大 Java 文件**：`FSR3Native`(1530)、`FSR3GLVulkanInterop`(1153)、`FSRRenderer`(1071)，阅读与维护成本高。
+8. **`MixinGuiGraphics` HEAD/TAIL 无 finally 语义**：`drawManaged` 中途异常会使 UI separation FBO 状态残留。
 9. **C++ 警告**：约 83 条历史警告（C4505/C4189/C4244/C4458）需逐步归零。
+10. **git 历史断裂**：2026-11-04 对象库丢失，原 `.git` 备份于 `.git.broken-orig`，当前基线提交 `52431f1` 不含既往历史。
 
 ## 参考资料（联网核对来源）
 
