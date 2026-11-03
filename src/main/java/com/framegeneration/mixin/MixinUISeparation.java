@@ -27,13 +27,13 @@ public class MixinUISeparation {
     private static final Logger LOGGER = LogManager.getLogger(FSR3Constants.MOD_ID + "/MixinUISeparation");
 
     @Unique
-    private static int frameGeneration$uiRenderTarget = 0;
-
-    @Unique
-    private static boolean frameGeneration$uiRenderingActive = false;
-
-    @Unique
     private static int frameGeneration$frameCount = 0;
+
+    @Unique
+    private static int frameGeneration$uiWidth = 0;
+
+    @Unique
+    private static int frameGeneration$uiHeight = 0;
 
     @Inject(method = "render", at = @At("RETURN"))
     private void frameGeneration$afterRenderComplete(float partialTick, long nanoTime, boolean renderLevel, CallbackInfo ci) {
@@ -45,15 +45,16 @@ public class MixinUISeparation {
             return;
         }
 
-        FSR3UISeparation uiSeparation = FSR3UISeparation.getInstance();
+        FSR3UISeparation uiSeparation = frameGeneration$ensureInitialized();
         if (uiSeparation == null || !uiSeparation.shouldRenderUISeparately()) {
             return;
         }
 
-        int mainTexture = frameGeneration$getCurrentMainTexture();
-        if (mainTexture != 0) {
-            uiSeparation.compositeUIToOutput(mainTexture);
+        if (!uiSeparation.hasUI()) {
+            return;
         }
+
+        frameGeneration$compositeUIToMainTarget(uiSeparation);
 
         if (frameGeneration$frameCount++ % 60 == 0) {
             LOGGER.info("FSR3  | :{} FPS",
@@ -62,53 +63,62 @@ public class MixinUISeparation {
     }
 
     @Unique
-    private int frameGeneration$getCurrentMainTexture() {
-        try {
-            int framebuffer = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
-            if (framebuffer == 0) {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc != null) {
-                    com.mojang.blaze3d.pipeline.RenderTarget mainTarget = frameGeneration$getMainRenderTarget(mc);
-                    if (mainTarget != null) {
-                        int textureId = com.framegeneration.util.RenderTargetHelper.getColorTextureId(mainTarget);
-                        if (textureId > 0) {
-                            LOGGER.debug("Got main texture from Minecraft main render target: {}", textureId);
-                            return textureId;
-                        }
-                    }
-                }
-                LOGGER.warn("No framebuffer bound and cannot get main render target");
-                return 0;
-            }
-
-            int textureId = GL30.glGetFramebufferAttachmentParameteri(
-                GL30.GL_FRAMEBUFFER,
-                GL30.GL_COLOR_ATTACHMENT0,
-                GL30.GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
-            );
-
-            if (textureId > 0) {
-                LOGGER.debug("Got current main texture from bound framebuffer: {}", textureId);
-                return textureId;
-            } else {
-                LOGGER.warn("Framebuffer attachment returned invalid texture ID: {}", textureId);
-            }
-        } catch (Exception e) {
-            LOGGER.error("Failed to get current main texture: {}", e.getMessage());
-
-            try {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc != null) {
-                    com.mojang.blaze3d.pipeline.RenderTarget mainTarget = frameGeneration$getMainRenderTarget(mc);
-                    if (mainTarget != null) {
-                        return com.framegeneration.util.RenderTargetHelper.getColorTextureId(mainTarget);
-                    }
-                }
-            } catch (Exception e2) {
-                LOGGER.error("Fallback method also failed: {}", e2.getMessage());
-            }
+    private FSR3UISeparation frameGeneration$ensureInitialized() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getWindow() == null) {
+            return null;
         }
-        return 0;
+
+        int width = mc.getWindow().getWidth();
+        int height = mc.getWindow().getHeight();
+        if (width <= 0 || height <= 0) {
+            return null;
+        }
+
+        FSR3UISeparation uiSeparation = FSR3UISeparation.getInstance();
+        if (!uiSeparation.isInitialized() || width != frameGeneration$uiWidth || height != frameGeneration$uiHeight) {
+            uiSeparation.initialize(width, height);
+            frameGeneration$uiWidth = width;
+            frameGeneration$uiHeight = height;
+        }
+        return uiSeparation;
+    }
+
+    /**
+     * Composites the captured UI layer onto the final presented image.
+     *
+     * <p>By the time this runs, the FSR runtime has already blitted its upscaled
+     * output back into the main render target, so the colour attachment of that
+     * target is the final on-screen image. Earlier revisions sampled whatever FBO
+     * happened to be bound here, which during the low-resolution path is the
+     * FSR low-res buffer rather than the presented target.</p>
+     */
+    @Unique
+    private void frameGeneration$compositeUIToMainTarget(FSR3UISeparation uiSeparation) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return;
+        }
+
+        com.mojang.blaze3d.pipeline.RenderTarget mainTarget = frameGeneration$getMainRenderTarget(mc);
+        if (mainTarget == null) {
+            return;
+        }
+
+        int previousFbo = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
+        int[] previousViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, previousViewport);
+
+        try {
+            mainTarget.bindWrite(false);
+            uiSeparation.compositeUIToOutput(0);
+        } catch (Exception e) {
+            LOGGER.error("UI composite failed: {}", e.getMessage());
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFbo);
+            GL11.glViewport(previousViewport[0], previousViewport[1],
+                previousViewport[2], previousViewport[3]);
+        }
     }
 
     @Unique

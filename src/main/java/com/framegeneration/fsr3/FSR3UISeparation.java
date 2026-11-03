@@ -252,6 +252,13 @@ public class FSR3UISeparation {
         frameId.incrementAndGet();
     }
 
+    /**
+     * Composites the captured UI layer onto whatever framebuffer is currently bound.
+     *
+     * <p>The scene texture argument is retained for call-site compatibility but is
+     * unused: this draw is a full-screen blend that writes into the bound target
+     * and only samples the UI layer, so the caller must bind the destination.</p>
+     */
     public void compositeUI(int sceneTexture, int uiTex) {
         if (!initialized || compositeProgram == 0) {
             return;
@@ -259,8 +266,8 @@ public class FSR3UISeparation {
 
         long startTime = System.nanoTime();
 
-        int[] currentFBO = new int[1];
-        GL11.glGetIntegerv(GL30.GL_FRAMEBUFFER_BINDING, currentFBO);
+        int[] targetViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, targetViewport);
 
         GL11.glViewport(0, 0, width, height);
 
@@ -279,6 +286,7 @@ public class FSR3UISeparation {
         GL30.glBindVertexArray(0);
 
         GL20.glUseProgram(0);
+        GL11.glViewport(targetViewport[0], targetViewport[1], targetViewport[2], targetViewport[3]);
 
         lastCompositeTime = (System.nanoTime() - startTime) / 1_000_000.0f;
     }
