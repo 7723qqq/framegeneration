@@ -2,6 +2,8 @@ package com.framegeneration.fsr3;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
 
 import com.framegeneration.config.FSR3Constants;
 
@@ -29,8 +31,38 @@ public class FSR3CameraJitter {
 
     private static boolean initialized = false;
     private static int lastFrameId = -1;
+    private static volatile float currentMipBias = 0.0f;
+    private static volatile FrameSnapshot currentFrameSnapshot;
+    private static boolean historyResetRequested = true;
+    private static boolean cameraHistoryInitialized = false;
+    private static Object previousSceneIdentity;
+    private static double previousCameraX;
+    private static double previousCameraY;
+    private static double previousCameraZ;
 
     private static final Object jitterLock = new Object();
+
+    public record CameraParameters(float nearPlane, float farPlane, float verticalFovRadians, boolean valid) {
+        private static CameraParameters invalid() {
+            return new CameraParameters(0.0f, 0.0f, 0.0f, false);
+        }
+    }
+
+    public record CameraTransform(Vector3f position, Vector3f up, Vector3f right, Vector3f forward) {}
+
+    public record FrameSnapshot(
+            int frameId,
+            float jitterX,
+            float jitterY,
+            CameraParameters camera,
+            CameraTransform transform,
+            Matrix4f unjitteredProjection,
+            boolean reset) {
+        public boolean isValidFor(int expectedFrameId) {
+            return frameId == expectedFrameId && camera != null && camera.valid()
+                && transform != null && unjitteredProjection != null;
+        }
+    }
 
     public static FSR3CameraJitter getInstance() {
         if (instance == null) {
@@ -51,6 +83,10 @@ public class FSR3CameraJitter {
             lastFrameId = -1;
             currentJitterX = 0.0f;
             currentJitterY = 0.0f;
+            currentFrameSnapshot = null;
+            cameraHistoryInitialized = false;
+            previousSceneIdentity = null;
+            historyResetRequested = true;
             LOGGER.info("Camera jitter initialized: {}x{}", width, height);
         }
     }
@@ -61,6 +97,11 @@ public class FSR3CameraJitter {
             lastFrameId = -1;
             currentJitterX = 0.0f;
             currentJitterY = 0.0f;
+            currentMipBias = 0.0f;
+            currentFrameSnapshot = null;
+            cameraHistoryInitialized = false;
+            previousSceneIdentity = null;
+            historyResetRequested = true;
             LOGGER.info("Camera jitter shutdown");
         }
     }
@@ -113,17 +154,23 @@ public class FSR3CameraJitter {
     }
 
     public static void updateJitter(int frameId) {
+        updateJitter(frameId, 0.5f);
+    }
+
+    public static void updateJitter(int frameId, float jitterScale) {
         synchronized (jitterLock) {
             if (frameId == lastFrameId) {
                 return;
             }
 
-            currentJitterX = calculateJitterX(frameId);
-            currentJitterY = calculateJitterY(frameId);
+            currentJitterX = calculateJitterX(frameId) * 2.0f * jitterScale;
+            currentJitterY = calculateJitterY(frameId) * 2.0f * jitterScale;
             lastFrameId = frameId;
+            currentFrameSnapshot = null;
 
             if (frameId % 60 == 0) {
-                LOGGER.debug(" {}:  = ({}, {})", frameId, String.format("%.4f", currentJitterX), String.format("%.4f", currentJitterY));
+                LOGGER.debug("Frame {} jitter = ({}, {})", frameId,
+                    String.format("%.4f", currentJitterX), String.format("%.4f", currentJitterY));
             }
         }
     }
@@ -158,50 +205,100 @@ public class FSR3CameraJitter {
             return new float[16];
         }
 
-        float jitterX = getJitterX();
-        float jitterY = getJitterY();
-
-        float jitterOffsetX = (renderWidth > 0) ? (jitterX / renderWidth) : 0.0f;
-        float jitterOffsetY = (renderHeight > 0) ? (jitterY / renderHeight) : 0.0f;
-
         float[] result = new float[16];
         System.arraycopy(projectionMatrix, 0, result, 0, 16);
-
-        float scaleX = 2.0f;
-        float scaleY = 2.0f;
-
-        if (result[0] != 0.0f && result[5] != 0.0f && result[10] != 1.0f) {
-            float near = 1.0f / result[10];
-            float far = 1.0f / result[14];
-
-            if (far < near) {
-                float temp = near;
-                near = far;
-                far = temp;
-            }
-
-            float depthRange = far - near;
-            if (depthRange > 0.0f) {
-                scaleX = (far - near) / far;
-            }
+        if (renderWidth > 0 && renderHeight > 0) {
+            result[8] += 2.0f * getJitterX() / renderWidth;
+            result[9] -= 2.0f * getJitterY() / renderHeight;
         }
-
-        result[8] += jitterOffsetX * scaleX;
-        result[9] += jitterOffsetY * scaleY;
-
-        float jitterMagnitude = (float)Math.sqrt(jitterOffsetX * jitterOffsetX + jitterOffsetY * jitterOffsetY);
-        if (jitterMagnitude > 0.01f) {
-            float fovRad = (float)Math.atan(1.0f / result[0]);
-            float fovDeg = fovRad * 180.0f / (float)Math.PI;
-
-            if (fovDeg > 30.0f && fovDeg < 120.0f) {
-                float fovScale = (float)Math.tan(fovRad * 0.5f);
-                result[8] *= 1.0f + jitterMagnitude * fovScale * 0.1f;
-                result[9] *= 1.0f + jitterMagnitude * fovScale * 0.1f;
-            }
-        }
-
         return result;
+    }
+
+    public static Matrix4f applyJitterToProjection(Matrix4f projection, int width, int height) {
+        float[] values = new float[16];
+        projection.get(values);
+        return new Matrix4f().set(applyJitterToProjection(values, width, height));
+    }
+
+    public static CameraParameters deriveCameraParameters(float[] projection) {
+        if (projection == null || projection.length < 16 || projection[5] == 0.0f) {
+            return CameraParameters.invalid();
+        }
+
+        float verticalFov = (float) (2.0 * Math.atan(1.0 / Math.abs(projection[5])));
+        float a = projection[10];
+        float b = projection[14];
+        float near = 0.0f;
+        float far = 0.0f;
+        if (Math.abs(a - 1.0f) > 1e-6f && Math.abs(a + 1.0f) > 1e-6f) {
+            near = b / (a - 1.0f);
+            far = b / (a + 1.0f);
+        } else if (Math.abs(a - 1.0f) <= 1e-6f && b > 0.0f) {
+            near = b * 0.5f;
+            far = Float.POSITIVE_INFINITY;
+        }
+
+        boolean valid = near > 0.0f && Float.isFinite(near)
+            && (far > near || far == Float.POSITIVE_INFINITY)
+            && verticalFov > 0.0f && verticalFov < (float) Math.PI;
+        return valid ? new CameraParameters(near, far, verticalFov, true) : CameraParameters.invalid();
+    }
+
+    public static FrameSnapshot captureFrameSnapshot(
+            int frameId, Matrix4f projection,
+            double cameraX, double cameraY, double cameraZ,
+            Vector3f cameraUp, Vector3f cameraRight, Vector3f cameraForward, Object sceneIdentity) {
+        synchronized (jitterLock) {
+            float[] projectionValues = new float[16];
+            projection.get(projectionValues);
+            CameraParameters camera = deriveCameraParameters(projectionValues);
+
+            double dx = cameraX - previousCameraX;
+            double dy = cameraY - previousCameraY;
+            double dz = cameraZ - previousCameraZ;
+            boolean sceneChanged = cameraHistoryInitialized && previousSceneIdentity != sceneIdentity;
+            boolean cameraJump = cameraHistoryInitialized && dx * dx + dy * dy + dz * dz > 64.0 * 64.0;
+            boolean reset = historyResetRequested || !cameraHistoryInitialized || sceneChanged || cameraJump;
+
+            CameraTransform transform = new CameraTransform(
+                new Vector3f((float) cameraX, (float) cameraY, (float) cameraZ),
+                new Vector3f(cameraUp), new Vector3f(cameraRight), new Vector3f(cameraForward));
+            currentFrameSnapshot = new FrameSnapshot(
+                frameId, currentJitterX, currentJitterY, camera, transform, new Matrix4f(projection), reset);
+            previousSceneIdentity = sceneIdentity;
+            previousCameraX = cameraX;
+            previousCameraY = cameraY;
+            previousCameraZ = cameraZ;
+            cameraHistoryInitialized = true;
+            historyResetRequested = false;
+            return currentFrameSnapshot;
+        }
+    }
+
+    public static FrameSnapshot getCurrentFrameSnapshot() {
+        return currentFrameSnapshot;
+    }
+
+    public static void requestHistoryReset() {
+        synchronized (jitterLock) {
+            historyResetRequested = true;
+            cameraHistoryInitialized = false;
+        }
+    }
+
+    public static float computeMipBias(int renderWidth, int displayWidth) {
+        if (renderWidth <= 0 || displayWidth <= 0) {
+            return 0.0f;
+        }
+        return (float) (Math.log((double) renderWidth / displayWidth) / Math.log(2.0));
+    }
+
+    public static void updateMipBias(int width, int displayWidth) {
+        currentMipBias = computeMipBias(width, displayWidth);
+    }
+
+    public static float getCurrentMipBias() {
+        return currentMipBias;
     }
 
     private static float[] multiplyMatrices(float[] a, float[] b) {

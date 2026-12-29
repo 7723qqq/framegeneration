@@ -364,7 +364,6 @@ void JitterCalculator::recordFrameTime(uint64_t frameTimeNs) {
 uint64_t JitterCalculator::getJitter() const {
     if (frameTimes_.size() < 2) return 0;
 
-    uint64_t avg = sumFrameTimes_ / frameTimes_.size();
     uint64_t variance = sumSquaredDiffs_ / (frameTimes_.size() - 1);
 
     return static_cast<uint64_t>(std::sqrt(static_cast<double>(variance)));

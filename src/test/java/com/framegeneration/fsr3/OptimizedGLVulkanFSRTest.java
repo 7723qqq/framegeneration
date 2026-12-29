@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.lang.reflect.Field;
 
 import com.framegeneration.util.ReflectionHelper;
+import com.framegeneration.fsr3.fallback.FSR3FallbackManager;
 
 /**
  * Unit tests for the zero-copy resolution bookkeeping in
@@ -110,5 +111,34 @@ public class OptimizedGLVulkanFSRTest {
         assertFalse(pipeline.ensureResolution(1920, -1, 0.67f));
         assertFalse(pipeline.ensureResolution(1920, 1080, 0.0f));
         assertFalse(pipeline.ensureResolution(1920, 1080, 1.5f));
+    }
+
+    @Test
+    @DisplayName("Standard fallback: FSR3 degrades directly to spatial FSR1")
+    void testStandardFallbackIsSpatialFSR1() {
+        assertEquals(FSR3FallbackManager.FallbackLevel.FSR1,
+            FSR3FallbackManager.FallbackLevel.FSR3.nextLowerLevel());
+        assertEquals(FSR3FallbackManager.FallbackLevel.FSR1,
+            FSR3FallbackManager.FallbackLevel.FSR4.nextLowerLevel().nextLowerLevel());
+        try {
+            FSR3FallbackManager.reset(FSR3FallbackManager.FallbackLevel.FSR1);
+            assertFalse(FSR3FallbackManager.supportsTemporalProcessing());
+        } finally {
+            FSR3FallbackManager.reset(FSR3FallbackManager.FallbackLevel.FSR3);
+        }
+        assertTrue(FSR3FallbackManager.FallbackLevel.FSR1.getDescription().contains("EASU + RCAS"));
+    }
+
+    @Test
+    @DisplayName("Version selection: FSR4 and FSR4.1 start at the FSR4 fallback level")
+    void testInitialFallbackLevel() {
+        assertEquals(FSR3FallbackManager.FallbackLevel.FSR4,
+            OptimizedGLVulkanFSR.getInitialFallbackLevel(4));
+        assertEquals(FSR3FallbackManager.FallbackLevel.FSR4,
+            OptimizedGLVulkanFSR.getInitialFallbackLevel(9));
+        assertEquals(FSR3FallbackManager.FallbackLevel.FSR3,
+            OptimizedGLVulkanFSR.getInitialFallbackLevel(3));
+        assertEquals(FSR3FallbackManager.FallbackLevel.FSR3,
+            OptimizedGLVulkanFSR.getInitialFallbackLevel(7));
     }
 }

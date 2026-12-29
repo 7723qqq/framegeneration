@@ -248,8 +248,15 @@ public class FSR3NativeFacadeTest {
         assertTrue(methodNames.contains("dispatchLightweightNN"));
         assertTrue(methodNames.contains("destroyLightweightNNPipeline"));
         assertTrue(methodNames.contains("blendOutputs"), "should have blendOutputs()");
+        assertTrue(methodNames.contains("initializeZeroCopy"), "should have initializeZeroCopy()");
+        assertTrue(methodNames.contains("cleanupZeroCopy"), "should have cleanupZeroCopy()");
+        assertTrue(methodNames.contains("dispatchZeroCopy"), "should have dispatchZeroCopy()");
 
-        assertEquals(12, methodNames.size(), "NativeFSR4 should have 12 public methods");
+        long aiUpscaleOverloads = Arrays.stream(clazz.getDeclaredMethods())
+            .filter(m -> m.getName().equals("executeAIUpscale"))
+            .count();
+        assertEquals(2, aiUpscaleOverloads, "NativeFSR4 should expose basic and complete AI dispatch");
+        assertEquals(15, methodNames.size(), "NativeFSR4 should have 15 public methods");
     }
 
     // ========================================================================
@@ -327,7 +334,7 @@ public class FSR3NativeFacadeTest {
 
     @Test
     @DisplayName("NativeResource: shared images, semaphores, and shader module methods")
-    void testNativeResourceMethods() throws ClassNotFoundException {
+    void testNativeResourceMethods() throws ReflectiveOperationException {
         Class<?> clazz = Class.forName("com.framegeneration.fsr3.nativeapi.NativeResource");
         Set<String> methodNames = getPublicMethodNames(clazz);
 
@@ -335,6 +342,8 @@ public class FSR3NativeFacadeTest {
         assertTrue(methodNames.contains("destroySharedImage"));
         assertTrue(methodNames.contains("getSharedImageHandle"));
         assertTrue(methodNames.contains("getSharedImageSize"));
+        assertEquals(long.class, clazz.getMethod("getSharedImageSize", long.class).getReturnType(),
+            "Shared image size must be the native allocation size in bytes");
         assertTrue(methodNames.contains("getVulkanImageHandle"));
         assertTrue(methodNames.contains("createSharedSemaphore"));
         assertTrue(methodNames.contains("destroySharedSemaphore"));
@@ -355,7 +364,7 @@ public class FSR3NativeFacadeTest {
 
     @Test
     @DisplayName("NativeSync: swapchain lifecycle, semaphore ops, present mode")
-    void testNativeSyncMethods() throws ClassNotFoundException {
+    void testNativeSyncMethods() throws ReflectiveOperationException {
         Class<?> clazz = Class.forName("com.framegeneration.fsr3.nativeapi.NativeSync");
         Set<String> methodNames = getPublicMethodNames(clazz);
 
@@ -377,6 +386,22 @@ public class FSR3NativeFacadeTest {
         assertTrue(methodNames.contains("endFrameTiming"));
         assertTrue(methodNames.contains("dispatchWithSync"));
         assertTrue(methodNames.contains("waitDeviceIdle"));
+
+        assertEquals(boolean.class, clazz.getMethod("signalSemaphore", long.class, long.class).getReturnType(),
+            "Signal failures must reach the caller");
+        assertEquals(boolean.class, clazz.getMethod("waitSemaphore", long.class, long.class, long.class).getReturnType(),
+            "Wait timeout and Vulkan failures must reach the caller");
+
+        Class<?> nativeClass = Class.forName("com.framegeneration.fsr3.FSR3Native");
+        assertEquals(boolean.class,
+            nativeClass.getMethod("nativeSignalVulkanTimelineSemaphore", long.class, long.class).getReturnType());
+        assertEquals(boolean.class,
+            nativeClass.getMethod("nativeWaitVulkanTimelineSemaphore", long.class, long.class, long.class).getReturnType());
+
+        Class<?> syncFacade = Class.forName("com.framegeneration.fsr3.FSR3Native$SyncFacade");
+        assertEquals(boolean.class, syncFacade.getMethod("signalSemaphore", long.class, long.class).getReturnType());
+        assertEquals(boolean.class,
+            syncFacade.getMethod("waitSemaphore", long.class, long.class, long.class).getReturnType());
 
         assertEquals(18, methodNames.size(), "NativeSync should have 18 public methods");
     }

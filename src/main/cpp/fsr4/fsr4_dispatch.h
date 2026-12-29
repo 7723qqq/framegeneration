@@ -44,8 +44,17 @@ struct DispatchParams {
     VkImageView motionVectorView = VK_NULL_HANDLE;
     VkFormat motionVectorFormat = VK_FORMAT_R16G16_SFLOAT;
 
+    VkImage exposureImage = VK_NULL_HANDLE;
+    VkImageView exposureView = VK_NULL_HANDLE;
+    VkFormat exposureFormat = VK_FORMAT_R32_SFLOAT;
+
     VkImage reactiveMaskImage = VK_NULL_HANDLE;
     VkImageView reactiveMaskView = VK_NULL_HANDLE;
+    VkFormat reactiveMaskFormat = VK_FORMAT_R8_UNORM;
+
+    VkImage transparencyMaskImage = VK_NULL_HANDLE;
+    VkImageView transparencyMaskView = VK_NULL_HANDLE;
+    VkFormat transparencyMaskFormat = VK_FORMAT_R8_UNORM;
 
     VkImage outputImage = VK_NULL_HANDLE;
     VkImageView outputView = VK_NULL_HANDLE;
@@ -71,9 +80,14 @@ struct DispatchParams {
     float cameraNear = 0.1f;
     float cameraFar = 1000.0f;
     float cameraFovVertical = 1.0472f;  // ~60 degrees
+    float cameraPosition[3] = {0.0f, 0.0f, 0.0f};
+    float cameraUp[3] = {0.0f, 1.0f, 0.0f};
+    float cameraRight[3] = {1.0f, 0.0f, 0.0f};
+    float cameraForward[3] = {0.0f, 0.0f, -1.0f};
 
     // Frame
     float frameTimeDelta = 16.67f;
+    float preExposure = 1.0f;
     bool reset = false;
     uint32_t frameIndex = 0;  // For profiling
 
@@ -187,6 +201,9 @@ public:
      */
     void setProfiler(class FSRInferenceProfiler* profiler) { profiler_ = profiler; }
 
+    /** Invalidates temporal history; the next dispatch clears it before use. */
+    void resetHistory() { historyValid_ = false; }
+
     /**
      * Get average inference time
      * @return Average time in nanoseconds
@@ -240,6 +257,10 @@ private:
         float targetFrameTimeMs;
         float actualFrameTimeMs;
         float viewSpaceToMetersFactor;
+        float preExposure;
+        uint32_t hasExposureTexture;
+        uint32_t reset;
+        uint32_t frameIndex;
     };
 
     VkBuffer constantsBuffer_ = VK_NULL_HANDLE;
@@ -247,7 +268,7 @@ private:
 
     bool createConstantsBuffer();
     void destroyConstantsBuffer();
-    void updateConstants(const DispatchParams& params);
+    bool updateConstants(const DispatchParams& params);
 
     // Ray-tracing module state
     bool rayDenoiserInitialized_ = false;
@@ -256,6 +277,7 @@ private:
     // Strapdown Inertial Navigation System for MVTSC (FSR4-02)
     StrapdownInertialSystem strapdownINS_;
     bool strapdownINSInitialized_ = false;
+    bool historyValid_ = false;
 };
 
 /**

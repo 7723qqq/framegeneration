@@ -1,5 +1,7 @@
 # FSR4 vs FSR3 API 差异分析
 
+> **历史分析（2026-11-04 标注）**：下文 SDK 路径是分析时的本地布局，不是当前构建配置。当前 SDK 版本唯一来源为 `gradle.properties:fidelityfx_sdk_version`；实际 native 输入与签名 DLL 迁移状态见 `src/main/cpp/NATIVE_STATUS.md`。
+
 **分析日期**: 2026-04-05
 **分析范围**: FSR4 Vulkan Backend 开发准备
 

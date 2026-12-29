@@ -58,10 +58,25 @@ public class MixinLevelRenderer {
             return;
         }
 
+        FSR3CameraJitter jitter = FSR3CameraJitter.getInstance();
+        int frameId = com.framegeneration.fsr3.OptimizedGLVulkanFSR.getInstance().getCurrentFrameId();
+        FSR3CameraJitter.FrameSnapshot frameSnapshot = FSR3CameraJitter.captureFrameSnapshot(
+            frameId, projectionMatrix,
+            camera.getPosition().x, camera.getPosition().y, camera.getPosition().z,
+            camera.getUpVector(), new org.joml.Vector3f(camera.getLeftVector()).negate(),
+            camera.getLookVector(), Minecraft.getInstance().level);
+
+        Matrix4f jitteredProjection = FSR3CameraJitter.applyJitterToProjection(
+            frameSnapshot.unjitteredProjection(), jitter.getRenderWidth(), jitter.getRenderHeight());
+        projectionMatrix.set(jitteredProjection);
+        // RenderSystem copied the matrix before LevelRenderer was entered, so
+        // updating only the argument would leave the actual MC projection unjittered.
+        gameRenderer.resetProjectionMatrix(jitteredProjection);
+
         frameGeneration$beginReactiveMaskFrame(poseStack, projectionMatrix);
 
         if (FSR3Config.isFSR3Enabled()) {
-            frameGeneration$beginMotionVectorFrame(camera, projectionMatrix, partialTick);
+            frameGeneration$beginMotionVectorFrame(camera, frameSnapshot);
         }
     }
 
@@ -143,10 +158,11 @@ public class MixinLevelRenderer {
 
     @Unique
     private void frameGeneration$beginMotionVectorFrame(
-            net.minecraft.client.Camera camera, Matrix4f projectionMatrix, float partialTick) {
-        if (camera == null || projectionMatrix == null) {
+            net.minecraft.client.Camera camera, FSR3CameraJitter.FrameSnapshot frameSnapshot) {
+        if (camera == null || frameSnapshot == null || !frameSnapshot.camera().valid()) {
             return;
         }
+        Matrix4f projectionMatrix = frameSnapshot.unjitteredProjection();
 
         try {
             int renderWidth = FSR3Manager.getRenderWidthStatic();
@@ -187,19 +203,17 @@ public class MixinLevelRenderer {
             if (motionManager != null) {
                 motionManager.beginFrame(viewMatrix, projectionMatrix);
 
-                FSR3CameraJitter jitter = FSR3CameraJitter.getInstance();
-                if (jitter != null) {
-                    motionManager.setJitterOffset(jitter.getCurrentJitterX(), jitter.getCurrentJitterY());
-                }
+                motionManager.setJitterOffset(frameSnapshot.jitterX(), frameSnapshot.jitterY());
 
                 FSR3DepthBuffer depthBuffer = FSR3DepthBuffer.getInstance();
                 if (depthBuffer != null) {
-                    motionManager.setDepthTexture(depthBuffer.getDepthTexture());
+                    motionManager.setDepthTexture(
+                        com.framegeneration.fsr3.OptimizedGLVulkanFSR.getInstance().getDepthTexture());
                     motionManager.setDepthConfiguration(
                         depthBuffer.isDepthInverted(),
                         depthBuffer.isDepthInfinite(),
-                        depthBuffer.getNearPlane(),
-                        depthBuffer.getFarPlane()
+                        frameSnapshot.camera().nearPlane(),
+                        frameSnapshot.camera().farPlane()
                     );
                 }
             }

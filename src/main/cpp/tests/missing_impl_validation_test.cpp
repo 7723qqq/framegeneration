@@ -1,6 +1,5 @@
 // missing_impl_validation_test.cpp
-// Unit tests for resolution validation and scaling ratio functions
-// from fsr_missing_impl.cpp.
+// Unit tests for resolution validation and scaling ratio boundaries.
 // Tests resolution boundary validation (64-8192), scaling ratio checks,
 // and edge cases — all pure-logic paths with no Vulkan/GL/JNI runtime deps.
 //

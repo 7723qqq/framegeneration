@@ -139,6 +139,10 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_initializeSw
     SetSwapchain(swapchain);
     SetSwapchainFormat(selectedFormat.format);
     SetSwapchainExtent(swapExtent);
+    g_vkSurface = surface;
+    g_vkSwapchain = swapchain;
+    g_swapchainFormat = selectedFormat.format;
+    g_swapchainExtent = swapExtent;
 
     LOGI("[initializeSwapChain] SwapChain created: %dx%d, format=%d, presentMode=%d, imageCount=%u",
          swapExtent.width, swapExtent.height, selectedFormat.format, selectedPresentMode, imageCount);

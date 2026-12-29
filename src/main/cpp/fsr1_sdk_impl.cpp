@@ -249,36 +249,4 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR1Native_nativeCopyTe
         width, height, width, height, 0.0f);
 }
 
-// FSR1Native.nativeUpscaleOpenGL(long inputTexture, long outputTexture, int srcWidth, int srcHeight, int dstWidth, int dstHeight, float sharpness)
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeUpscaleOpenGL(
-    JNIEnv* env, jclass clazz,
-    jlong inputTexture, jlong outputTexture,
-    jint srcWidth, jint srcHeight,
-    jint dstWidth, jint dstHeight,
-    jfloat sharpness)
-{
-    // OpenGL upscaling delegates to the same Vulkan-based implementation
-    return Java_com_framegeneration_fsr3_FSR1Native_nativeUpscaleFSR1(
-        env, clazz, inputTexture, outputTexture,
-        srcWidth, srcHeight, dstWidth, dstHeight, sharpness);
-}
-
-// FSR1Native.nativeCopyTextureOpenGL(long inputTexture, long outputTexture, int width, int height)
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCopyTextureOpenGL(
-    JNIEnv* env, jclass clazz,
-    jlong inputTexture, jlong outputTexture,
-    jint width, jint height)
-{
-    return Java_com_framegeneration_fsr3_FSR1Native_nativeCopyTexture(
-        env, clazz, inputTexture, outputTexture, width, height);
-}
-
-// FSR1Native.nativeCleanupOpenGL()
-JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCleanupOpenGL(
-    JNIEnv* env, jclass clazz)
-{
-    // OpenGL cleanup delegates to main cleanup
-    Java_com_framegeneration_fsr3_FSR1Native_nativeCleanup(env, clazz);
-}
-
 } // extern "C"

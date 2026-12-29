@@ -191,23 +191,40 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_setMVPMatrices(
     JNIEnv* env, jclass clazz, jfloatArray viewMatrix, jfloatArray projMatrix) {
     FSR_JNI_ENV_CHECK_VOID(env);
     std::lock_guard<std::mutex> lock(getFsrJniMutex());
-    
-    if (viewMatrix) {
-        jfloat* viewData = env->GetFloatArrayElements(viewMatrix, nullptr);
-        if (viewData) {
-            SetCurrentViewMatrix(viewData);
-            env->ReleaseFloatArrayElements(viewMatrix, viewData, JNI_ABORT);
-        }
+
+    if (viewMatrix == nullptr || projMatrix == nullptr) {
+        LOGE("[setMVPMatrices] Both matrices are required");
+        return;
     }
-    
-    if (projMatrix) {
-        jfloat* projData = env->GetFloatArrayElements(projMatrix, nullptr);
-        if (projData) {
-            SetCurrentProjMatrix(projData);
-            env->ReleaseFloatArrayElements(projMatrix, projData, JNI_ABORT);
-        }
+    const jsize viewLength = env->GetArrayLength(viewMatrix);
+    const jsize projLength = env->GetArrayLength(projMatrix);
+    if (!fsr3::jni::HasRequiredArrayLength(viewLength, 16) ||
+        !fsr3::jni::HasRequiredArrayLength(projLength, 16)) {
+        LOGE("[setMVPMatrices] Both matrices must contain at least 16 floats");
+        return;
     }
-    
+
+    jfloat* viewData = env->GetFloatArrayElements(viewMatrix, nullptr);
+    if (viewData == nullptr) {
+        LOGE("[setMVPMatrices] Failed to access view matrix");
+        return;
+    }
+    auto releaseView = fsr3::util::MakeScopeGuard([&]() {
+        env->ReleaseFloatArrayElements(viewMatrix, viewData, JNI_ABORT);
+    });
+    jfloat* projData = env->GetFloatArrayElements(projMatrix, nullptr);
+    if (projData == nullptr) {
+        LOGE("[setMVPMatrices] Failed to access projection matrix");
+        return;
+    }
+    auto releaseProj = fsr3::util::MakeScopeGuard([&]() {
+        env->ReleaseFloatArrayElements(projMatrix, projData, JNI_ABORT);
+    });
+
+    if (!SetCurrentMVPMatrices(viewData, projData, viewLength, projLength)) {
+        LOGE("[setMVPMatrices] Matrix validation failed");
+        return;
+    }
     LOGD("[setMVPMatrices] MVP matrices updated");
 }
 
@@ -215,23 +232,40 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_setPreviousMVPMa
     JNIEnv* env, jclass clazz, jfloatArray viewMatrix, jfloatArray projMatrix) {
     FSR_JNI_ENV_CHECK_VOID(env);
     std::lock_guard<std::mutex> lock(getFsrJniMutex());
-    
-    if (viewMatrix) {
-        jfloat* viewData = env->GetFloatArrayElements(viewMatrix, nullptr);
-        if (viewData) {
-            SetPreviousViewMatrix(viewData);
-            env->ReleaseFloatArrayElements(viewMatrix, viewData, JNI_ABORT);
-        }
+
+    if (viewMatrix == nullptr || projMatrix == nullptr) {
+        LOGE("[setPreviousMVPMatrices] Both matrices are required");
+        return;
     }
-    
-    if (projMatrix) {
-        jfloat* projData = env->GetFloatArrayElements(projMatrix, nullptr);
-        if (projData) {
-            SetPreviousProjMatrix(projData);
-            env->ReleaseFloatArrayElements(projMatrix, projData, JNI_ABORT);
-        }
+    const jsize viewLength = env->GetArrayLength(viewMatrix);
+    const jsize projLength = env->GetArrayLength(projMatrix);
+    if (!fsr3::jni::HasRequiredArrayLength(viewLength, 16) ||
+        !fsr3::jni::HasRequiredArrayLength(projLength, 16)) {
+        LOGE("[setPreviousMVPMatrices] Both matrices must contain at least 16 floats");
+        return;
     }
-    
+
+    jfloat* viewData = env->GetFloatArrayElements(viewMatrix, nullptr);
+    if (viewData == nullptr) {
+        LOGE("[setPreviousMVPMatrices] Failed to access view matrix");
+        return;
+    }
+    auto releaseView = fsr3::util::MakeScopeGuard([&]() {
+        env->ReleaseFloatArrayElements(viewMatrix, viewData, JNI_ABORT);
+    });
+    jfloat* projData = env->GetFloatArrayElements(projMatrix, nullptr);
+    if (projData == nullptr) {
+        LOGE("[setPreviousMVPMatrices] Failed to access projection matrix");
+        return;
+    }
+    auto releaseProj = fsr3::util::MakeScopeGuard([&]() {
+        env->ReleaseFloatArrayElements(projMatrix, projData, JNI_ABORT);
+    });
+
+    if (!SetPreviousMVPMatrices(viewData, projData, viewLength, projLength)) {
+        LOGE("[setPreviousMVPMatrices] Matrix validation failed");
+        return;
+    }
     LOGD("[setPreviousMVPMatrices] Previous MVP matrices updated");
 }
 

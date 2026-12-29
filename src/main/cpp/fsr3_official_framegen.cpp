@@ -10,7 +10,9 @@ namespace fsr3 {
 OfficialFrameGenerationManager::OfficialFrameGenerationManager() {}
 
 OfficialFrameGenerationManager::~OfficialFrameGenerationManager() {
-    cleanup();
+    if (!cleanup()) {
+        FSR_LOG_ERROR("OfficialFrameGenerationManager destructor could not destroy all contexts");
+    }
 }
 
 bool OfficialFrameGenerationManager::initialize(VkDevice device, VkPhysicalDevice physicalDevice,
@@ -66,23 +68,39 @@ bool OfficialFrameGenerationManager::initialize(VkDevice device, VkPhysicalDevic
     return true;
 }
 
-void OfficialFrameGenerationManager::cleanup() {
+bool OfficialFrameGenerationManager::cleanup() {
     std::lock_guard<std::mutex> lock(mutex_);
-    cleanupInternal();
+    return cleanupInternal();
 }
 
-void OfficialFrameGenerationManager::cleanupInternal() {
-    destroyInternalResources();
-
+bool OfficialFrameGenerationManager::cleanupInternal() {
+    bool success = true;
     if (frameInterpolationContextCreated_) {
-        ffxFrameInterpolationContextDestroy(&frameInterpolationContext_);
-        frameInterpolationContextCreated_ = false;
+        const FfxErrorCode result = ffxFrameInterpolationContextDestroy(&frameInterpolationContext_);
+        if (result != FFX_OK) {
+            FSR_LOG_ERROR("ffxFrameInterpolationContextDestroy failed: %d", result);
+            success = false;
+        } else {
+            frameInterpolationContextCreated_ = false;
+        }
     }
 
     if (opticalFlowContextCreated_) {
-        ffxOpticalflowContextDestroy(&opticalFlowContext_);
-        opticalFlowContextCreated_ = false;
+        const FfxErrorCode result = ffxOpticalflowContextDestroy(&opticalFlowContext_);
+        if (result != FFX_OK) {
+            FSR_LOG_ERROR("ffxOpticalflowContextDestroy failed: %d", result);
+            success = false;
+        } else {
+            opticalFlowContextCreated_ = false;
+        }
     }
+
+    if (!success) {
+        return false;
+    }
+
+    // Context teardown releases backend-created views over the external images.
+    destroyInternalResources();
 
     if (scratchBuffer_) {
         free(scratchBuffer_);
@@ -91,61 +109,108 @@ void OfficialFrameGenerationManager::cleanupInternal() {
     }
 
     initialized_ = false;
+    sharedResourcesTransitioned_ = false;
+    interpolationOutputTransitioned_ = false;
     device_ = VK_NULL_HANDLE;
     physicalDevice_ = VK_NULL_HANDLE;
     queue_ = VK_NULL_HANDLE;
+    return true;
 }
 
 bool OfficialFrameGenerationManager::prepareFrame(
-    VkCommandBuffer commandBuffer, VkImageView depthBuffer, VkImageView motionVectors,
+    VkCommandBuffer commandBuffer, VkImage depthBuffer, VkImage motionVectors,
     float jitterX, float jitterY, float frameTimeDelta,
-    float cameraNear, float cameraFar, float cameraFovVertical, uint64_t frameId) {
+    float cameraNear, float cameraFar, float cameraFovVertical,
+    const FrameGenCameraPose& cameraPose, uint64_t frameId) {
     if (!initialized_) {
         FSR_LOG_ERROR("prepareFrame: not initialized");
         return false;
     }
-    if (commandBuffer == VK_NULL_HANDLE) {
-        FSR_LOG_ERROR("prepareFrame: null command buffer");
+    if (commandBuffer == VK_NULL_HANDLE || depthBuffer == VK_NULL_HANDLE || motionVectors == VK_NULL_HANDLE) {
+        FSR_LOG_ERROR("prepareFrame: null command buffer, depth, or motion vectors");
         return false;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
 
-    static bool s_firstPrepare = true;
-    VkImageLayout colorOldLayout = s_firstPrepare ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL;
-    VkImageLayout depthOldLayout = s_firstPrepare ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL;
-    s_firstPrepare = false;
-
+    const VkImageLayout sharedOldLayout = sharedResourcesTransitioned_
+        ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkPipelineStageFlags sharedOldStage = sharedResourcesTransitioned_
+        ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    const VkAccessFlags sharedOldAccess = sharedResourcesTransitioned_ ? VK_ACCESS_SHADER_READ_BIT : 0;
     transitionImageLayout(commandBuffer, resources_.opticalFlowVector,
-                          colorOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-                          0, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-
+                          sharedOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+                          sharedOldAccess, VK_ACCESS_SHADER_WRITE_BIT,
+                          sharedOldStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     transitionImageLayout(commandBuffer, resources_.opticalFlowSCD,
-                          colorOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-                          0, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-
-    transitionImageLayoutDepth(commandBuffer, resources_.dilatedDepth,
-                          depthOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-                          0, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-
+                          sharedOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+                          sharedOldAccess, VK_ACCESS_SHADER_WRITE_BIT,
+                          sharedOldStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    transitionImageLayout(commandBuffer, resources_.dilatedDepth,
+                          sharedOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+                          sharedOldAccess, VK_ACCESS_SHADER_WRITE_BIT,
+                          sharedOldStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     transitionImageLayout(commandBuffer, resources_.dilatedMotionVectors,
-                          colorOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-                          0, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                          sharedOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+                          sharedOldAccess, VK_ACCESS_SHADER_WRITE_BIT,
+                          sharedOldStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    transitionImageLayout(commandBuffer, resources_.reconstructedPrevDepth,
+                          sharedOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+                          sharedOldAccess, VK_ACCESS_SHADER_WRITE_BIT,
+                          sharedOldStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    if (!sharedResourcesTransitioned_) {
+        transitionImageLayout(commandBuffer, resources_.disocclusionMask,
+                              VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                              0, VK_ACCESS_SHADER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
 
-    transitionImageLayoutDepth(commandBuffer, resources_.reconstructedPrevDepth,
-                          depthOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-                          0, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    FfxResource depthResource = createFfxResourceFromVkImage(
+        depthBuffer, VK_NULL_HANDLE, VK_FORMAT_D32_SFLOAT,
+        config_.renderWidth, config_.renderHeight, FFX_RESOURCE_STATE_COMPUTE_READ);
+    FfxResource motionResource = createFfxResourceFromVkImage(
+        motionVectors, VK_NULL_HANDLE, VK_FORMAT_R16G16_SFLOAT,
+        config_.renderWidth, config_.renderHeight, FFX_RESOURCE_STATE_COMPUTE_READ);
+    FfxResource dilatedDepthResource = createFfxResourceFromVkImage(
+        resources_.dilatedDepth, resources_.dilatedDepthView, VK_FORMAT_R32_SFLOAT,
+        config_.renderWidth, config_.renderHeight, FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+    FfxResource dilatedMotionResource = createFfxResourceFromVkImage(
+        resources_.dilatedMotionVectors, resources_.dilatedMotionVectorsView, VK_FORMAT_R16G16_SFLOAT,
+        config_.renderWidth, config_.renderHeight, FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+    FfxResource reconstructedDepthResource = createFfxResourceFromVkImage(
+        resources_.reconstructedPrevDepth, resources_.reconstructedPrevDepthView, VK_FORMAT_R32_UINT,
+        config_.renderWidth, config_.renderHeight, FFX_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    transitionImageLayout(commandBuffer, resources_.disocclusionMask,
-                          colorOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-                          0, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    FfxFrameInterpolationPrepareDescription prepareDesc{};
+    prepareDesc.commandList = reinterpret_cast<FfxCommandList>(commandBuffer);
+    prepareDesc.renderSize.width = config_.renderWidth;
+    prepareDesc.renderSize.height = config_.renderHeight;
+    prepareDesc.jitterOffset = {jitterX, jitterY};
+    prepareDesc.motionVectorScale = {
+        static_cast<float>(config_.renderWidth), static_cast<float>(config_.renderHeight)};
+    prepareDesc.frameTimeDelta = frameTimeDelta;
+    prepareDesc.cameraNear = cameraNear;
+    prepareDesc.cameraFar = cameraFar;
+    prepareDesc.viewSpaceToMetersFactor = 1.0f;
+    prepareDesc.cameraFovAngleVertical = cameraFovVertical;
+    prepareDesc.depth = depthResource;
+    prepareDesc.motionVectors = motionResource;
+    prepareDesc.frameID = frameId;
+    prepareDesc.dilatedDepth = dilatedDepthResource;
+    prepareDesc.dilatedMotionVectors = dilatedMotionResource;
+    prepareDesc.reconstructedPrevDepth = reconstructedDepthResource;
+    std::copy_n(cameraPose.position, 3, prepareDesc.cameraPosition);
+    std::copy_n(cameraPose.up, 3, prepareDesc.cameraUp);
+    std::copy_n(cameraPose.right, 3, prepareDesc.cameraRight);
+    std::copy_n(cameraPose.forward, 3, prepareDesc.cameraForward);
 
+    const FfxErrorCode result = ffxFrameInterpolationPrepare(&frameInterpolationContext_, &prepareDesc);
+    if (result != FFX_OK) {
+        FSR_LOG_ERROR("ffxFrameInterpolationPrepare failed: %d", result);
+        return false;
+    }
+
+    sharedResourcesTransitioned_ = true;
     return true;
 }
 
@@ -159,19 +224,23 @@ bool OfficialFrameGenerationManager::computeOpticalFlow(
         FSR_LOG_ERROR("computeOpticalFlow: optical flow context not created");
         return false;
     }
-    if (commandBuffer == VK_NULL_HANDLE) {
-        FSR_LOG_ERROR("computeOpticalFlow: null command buffer");
+    if (commandBuffer == VK_NULL_HANDLE || currentColor == VK_NULL_HANDLE) {
+        FSR_LOG_ERROR("computeOpticalFlow: null command buffer or color view");
         return false;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (currentColor != resources_.outputFrameView) {
+        FSR_LOG_ERROR("computeOpticalFlow: color view does not match the fed current frame");
+        return false;
+    }
 
     // Per FFX SDK documentation (ffx_opticalflow.h):
     // - color: The input color resource (current frame)
     //   * Must be the actual current rendered frame, not a reused resource
     //   * The FFX SDK reads this to compute optical flow between frames
-    // - opticalFlowVector: Output optical flow vectors (R16G16_SFLOAT)
-    // - opticalFlowSCD: Output scene change detection (R8_UNORM, 1/4 resolution)
+    // - opticalFlowVector: Output vectors (R16G16_SINT, ceil(display/8))
+    // - opticalFlowSCD: Output scene change detection (3x1 R32_UINT)
     // - reset: Whether to reset temporal accumulation
     // - backbufferTransferFunction: SRGB for standard displays
 
@@ -187,22 +256,22 @@ bool OfficialFrameGenerationManager::computeOpticalFlow(
         resources_.outputFrame,
         resources_.outputFrameView,
         VK_FORMAT_R8G8B8A8_UNORM,
-        config_.renderWidth, config_.renderHeight,
+        config_.displayWidth, config_.displayHeight,
         FFX_RESOURCE_STATE_COMPUTE_READ);
 
     FfxResource ofVectorResource = createFfxResourceFromVkImage(
         resources_.opticalFlowVector,
         resources_.opticalFlowVectorView,
-        VK_FORMAT_R16G16_SFLOAT,
-        config_.renderWidth, config_.renderHeight,
-        FFX_RESOURCE_STATE_UNORDERED_ACCESS);  // Output: written by compute shader
+        VK_FORMAT_R16G16_SINT,
+        (config_.displayWidth + 7) / 8, (config_.displayHeight + 7) / 8,
+        FFX_RESOURCE_STATE_UNORDERED_ACCESS);
 
     FfxResource scdResource = createFfxResourceFromVkImage(
         resources_.opticalFlowSCD,
         resources_.opticalFlowSCDView,
-        VK_FORMAT_R8_UNORM,
-        config_.renderWidth / 4, config_.renderHeight / 4,
-        FFX_RESOURCE_STATE_UNORDERED_ACCESS);  // Output: written by compute shader
+        VK_FORMAT_R32_UINT,
+        3, 1,
+        FFX_RESOURCE_STATE_UNORDERED_ACCESS);
 
     FfxOpticalflowDispatchDescription dispatchDesc{};
     dispatchDesc.commandList = reinterpret_cast<FfxCommandList>(commandBuffer);
@@ -234,12 +303,17 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
         FSR_LOG_ERROR("dispatchFrameInterpolation: frame interpolation context not created");
         return false;
     }
-    if (commandBuffer == VK_NULL_HANDLE) {
-        FSR_LOG_ERROR("dispatchFrameInterpolation: null command buffer");
+    if (commandBuffer == VK_NULL_HANDLE || currentBackBuffer == VK_NULL_HANDLE || outputImage == VK_NULL_HANDLE) {
+        FSR_LOG_ERROR("dispatchFrameInterpolation: null command buffer or color view");
         return false;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (currentBackBuffer != resources_.outputFrameView
+            || outputImage != resources_.interpolatedFrameView || hudlessColor != VK_NULL_HANDLE) {
+        FSR_LOG_ERROR("dispatchFrameInterpolation: views must identify the fed frame and distinct interpolation output");
+        return false;
+    }
 
     // Per FFX SDK documentation (ffx_frameinterpolation.h):
     // - currentBackBuffer: The current rendered frame
@@ -250,6 +324,13 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
     // - reconstructPrevNearDepth: Reconstructed previous depth for reprojection
     // - opticalFlowVector: Optical flow vectors from computeOpticalFlow()
     // - opticalFlowSceneChangeDetection: SCD from computeOpticalFlow()
+
+    if (!interpolationOutputTransitioned_) {
+        transitionImageLayout(commandBuffer, resources_.interpolatedFrame,
+                              VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                              0, VK_ACCESS_SHADER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
 
     // Per FFX SDK documentation (ffx_frameinterpolation.h):
     // Input resources should be in COMPUTE_READ state
@@ -263,18 +344,15 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
         config_.displayWidth, config_.displayHeight,
         FFX_RESOURCE_STATE_COMPUTE_READ);
 
-    // HUD-less back buffer (frame without UI) - INPUT
-    FfxResource hudlessResource = createFfxResourceFromVkImage(
-        resources_.previousInterpolationSource,
-        resources_.previousInterpolationSourceView,
-        VK_FORMAT_R8G8B8A8_UNORM,
-        config_.displayWidth, config_.displayHeight,
-        FFX_RESOURCE_STATE_COMPUTE_READ);
+    // No separate HUD-less texture is supplied. FFX uses currentBackBuffer as
+    // the interpolation source and owns its previous-source history internally.
+    FfxResource hudlessResource{};
 
-    // Output interpolated frame - OUTPUT (UAV)
+    // Interpolation output is distinct from the current back buffer; aliasing
+    // them would bind one VkImage as both SRV and UAV in the same dispatch.
     FfxResource outputResource = createFfxResourceFromVkImage(
-        resources_.outputFrame,
-        outputImage,
+        resources_.interpolatedFrame,
+        resources_.interpolatedFrameView,
         VK_FORMAT_R8G8B8A8_UNORM,
         config_.displayWidth, config_.displayHeight,
         FFX_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -283,7 +361,7 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
     FfxResource dilatedDepthResource = createFfxResourceFromVkImage(
         resources_.dilatedDepth,
         resources_.dilatedDepthView,
-        VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_R32_SFLOAT,
         config_.renderWidth, config_.renderHeight,
         FFX_RESOURCE_STATE_COMPUTE_READ);
 
@@ -299,7 +377,7 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
     FfxResource reconstructedDepthResource = createFfxResourceFromVkImage(
         resources_.reconstructedPrevDepth,
         resources_.reconstructedPrevDepthView,
-        VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_R32_UINT,
         config_.renderWidth, config_.renderHeight,
         FFX_RESOURCE_STATE_COMPUTE_READ);
 
@@ -307,16 +385,16 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
     FfxResource ofVectorResource = createFfxResourceFromVkImage(
         resources_.opticalFlowVector,
         resources_.opticalFlowVectorView,
-        VK_FORMAT_R16G16_SFLOAT,
-        config_.renderWidth, config_.renderHeight,
+        VK_FORMAT_R16G16_SINT,
+        (config_.displayWidth + 7) / 8, (config_.displayHeight + 7) / 8,
         FFX_RESOURCE_STATE_COMPUTE_READ);
 
     // Scene change detection (from computeOpticalFlow) - INPUT
     FfxResource scdResource = createFfxResourceFromVkImage(
         resources_.opticalFlowSCD,
         resources_.opticalFlowSCDView,
-        VK_FORMAT_R8_UNORM,
-        config_.renderWidth / 4, config_.renderHeight / 4,
+        VK_FORMAT_R32_UINT,
+        3, 1,
         FFX_RESOURCE_STATE_COMPUTE_READ);
 
     FfxFrameInterpolationDispatchDescription dispatchDesc{};
@@ -335,18 +413,19 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
     dispatchDesc.interpolationRect = {0, 0, static_cast<int32_t>(config_.displayWidth), static_cast<int32_t>(config_.displayHeight)};
     dispatchDesc.opticalFlowVector = ofVectorResource;
     dispatchDesc.opticalFlowSceneChangeDetection = scdResource;
-    dispatchDesc.opticalFlowBufferSize.width = config_.renderWidth;
-    dispatchDesc.opticalFlowBufferSize.height = config_.renderHeight;
-    dispatchDesc.opticalFlowScale = {1.0f, 1.0f};
+    dispatchDesc.opticalFlowBufferSize.width = (config_.displayWidth + 7) / 8;
+    dispatchDesc.opticalFlowBufferSize.height = (config_.displayHeight + 7) / 8;
+    dispatchDesc.opticalFlowScale = {
+        1.0f / static_cast<float>(config_.displayWidth),
+        1.0f / static_cast<float>(config_.displayHeight)};
     dispatchDesc.opticalFlowBlockSize = 8;
-    // Use actual camera parameters from the game
-    // These are passed from the Java layer which captures them from Minecraft's camera
     dispatchDesc.cameraNear = cameraNear;
     dispatchDesc.cameraFar = cameraFar;
-    dispatchDesc.cameraFovAngleVertical = cameraFovVertical * (3.14159265f / 180.0f);  // Convert degrees to radians
+    dispatchDesc.cameraFovAngleVertical = cameraFovVertical;
     dispatchDesc.viewSpaceToMetersFactor = 1.0f;
     dispatchDesc.frameTimeDelta = frameTimeDelta;
     dispatchDesc.reset = reset;
+    dispatchDesc.frameID = frameId;
     dispatchDesc.backBufferTransferFunction = FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     dispatchDesc.minMaxLuminance[0] = 0.0f;
     dispatchDesc.minMaxLuminance[1] = 1.0f;
@@ -357,6 +436,7 @@ bool OfficialFrameGenerationManager::dispatchFrameInterpolation(
         return false;
     }
 
+    interpolationOutputTransitioned_ = true;
     return true;
 }
 
@@ -389,6 +469,8 @@ bool OfficialFrameGenerationManager::createBackendInterface() {
 bool OfficialFrameGenerationManager::createOpticalFlowContext() {
     FfxOpticalflowContextDescription desc{};
     desc.backendInterface = backendInterface_;
+    desc.resolution.width = config_.displayWidth;
+    desc.resolution.height = config_.displayHeight;
 
     FfxErrorCode result = ffxOpticalflowContextCreate(&opticalFlowContext_, &desc);
     if (result != FFX_OK) {
@@ -406,6 +488,12 @@ bool OfficialFrameGenerationManager::createFrameInterpolationContext() {
     desc.maxRenderSize.height = config_.renderHeight;
     desc.displaySize.width = config_.displayWidth;
     desc.displaySize.height = config_.displayHeight;
+    desc.backBufferFormat = config_.backBufferFormat;
+    desc.previousInterpolationSourceFormat = config_.backBufferFormat;
+    if (config_.depthInverted) desc.flags |= FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED;
+    if (config_.depthInfinite) desc.flags |= FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE;
+    if (config_.hdrEnabled) desc.flags |= FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT;
+    if (config_.debugEnabled) desc.flags |= FFX_FRAMEINTERPOLATION_ENABLE_DEBUG_CHECKING;
 
     FfxErrorCode result = ffxFrameInterpolationContextCreate(&frameInterpolationContext_, &desc);
     if (result != FFX_OK) {
@@ -420,17 +508,19 @@ bool OfficialFrameGenerationManager::createInternalResources() {
     uint32_t w = config_.renderWidth;
     uint32_t h = config_.renderHeight;
 
-    if (!createVkImage(w, h, VK_FORMAT_R16G16_SFLOAT,
+    const uint32_t displayW = config_.displayWidth;
+    const uint32_t displayH = config_.displayHeight;
+    if (!createVkImage((displayW + 7) / 8, (displayH + 7) / 8, VK_FORMAT_R16G16_SINT,
                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                        &resources_.opticalFlowVector, &resources_.opticalFlowVectorView,
                        &resources_.opticalFlowVectorMemory)) return false;
 
-    if (!createVkImage(w / 4, h / 4, VK_FORMAT_R8_UNORM,
+    if (!createVkImage(3, 1, VK_FORMAT_R32_UINT,
                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                        &resources_.opticalFlowSCD, &resources_.opticalFlowSCDView,
                        &resources_.opticalFlowSCDMemory)) return false;
 
-    if (!createVkImage(w, h, VK_FORMAT_D32_SFLOAT,
+    if (!createVkImage(w, h, VK_FORMAT_R32_SFLOAT,
                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                        &resources_.dilatedDepth, &resources_.dilatedDepthView,
                        &resources_.dilatedDepthMemory)) return false;
@@ -440,7 +530,7 @@ bool OfficialFrameGenerationManager::createInternalResources() {
                        &resources_.dilatedMotionVectors, &resources_.dilatedMotionVectorsView,
                        &resources_.dilatedMotionVectorsMemory)) return false;
 
-    if (!createVkImage(w, h, VK_FORMAT_D32_SFLOAT,
+    if (!createVkImage(w, h, VK_FORMAT_R32_UINT,
                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
                        &resources_.reconstructedPrevDepth, &resources_.reconstructedPrevDepthView,
                        &resources_.reconstructedPrevDepthMemory)) return false;
@@ -450,15 +540,15 @@ bool OfficialFrameGenerationManager::createInternalResources() {
                        &resources_.disocclusionMask, &resources_.disocclusionMaskView,
                        &resources_.disocclusionMaskMemory)) return false;
 
-    if (!createVkImage(config_.displayWidth, config_.displayHeight, VK_FORMAT_R8G8B8A8_UNORM,
-                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    const VkImageUsageFlags colorUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT
+        | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!createVkImage(displayW, displayH, VK_FORMAT_R8G8B8A8_UNORM, colorUsage,
                        &resources_.outputFrame, &resources_.outputFrameView,
                        &resources_.outputFrameMemory)) return false;
 
-    if (!createVkImage(config_.displayWidth, config_.displayHeight, VK_FORMAT_R8G8B8A8_UNORM,
-                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
-                       &resources_.previousInterpolationSource, &resources_.previousInterpolationSourceView,
-                       &resources_.previousInterpolationSourceMemory)) return false;
+    if (!createVkImage(displayW, displayH, VK_FORMAT_R8G8B8A8_UNORM, colorUsage,
+                       &resources_.interpolatedFrame, &resources_.interpolatedFrameView,
+                       &resources_.interpolatedFrameMemory)) return false;
 
     return true;
 }
@@ -478,7 +568,7 @@ void OfficialFrameGenerationManager::destroyInternalResources() {
     destroyImage(resources_.reconstructedPrevDepth, resources_.reconstructedPrevDepthView, resources_.reconstructedPrevDepthMemory);
     destroyImage(resources_.disocclusionMask, resources_.disocclusionMaskView, resources_.disocclusionMaskMemory);
     destroyImage(resources_.outputFrame, resources_.outputFrameView, resources_.outputFrameMemory);
-    destroyImage(resources_.previousInterpolationSource, resources_.previousInterpolationSourceView, resources_.previousInterpolationSourceMemory);
+    destroyImage(resources_.interpolatedFrame, resources_.interpolatedFrameView, resources_.interpolatedFrameMemory);
 }
 
 FfxResource OfficialFrameGenerationManager::createFfxResourceFromVkImage(
@@ -613,7 +703,7 @@ void OfficialFrameGenerationManager::transitionImageLayoutDepth(
 
 // Free functions
 
-FfxResource ffxCreateResourceFromVkImage(VkImage image, VkImageView imageView,
+FfxResource ffxCreateResourceFromVkImage(VkImage image, VkImageView /*imageView*/,
                                             VkFormat format, uint32_t width, uint32_t height,
                                             FfxResourceStates state) {
     // Per FFX SDK documentation (ffx_vk.h):
@@ -628,7 +718,11 @@ FfxResource ffxCreateResourceFromVkImage(VkImage image, VkImageView imageView,
     desc.depth = 1;
     desc.mipCount = 1;
     desc.flags = FFX_RESOURCE_FLAGS_NONE;
-    desc.usage = FFX_RESOURCE_USAGE_UAV;  // FSR needs UAV access for compute shaders
+    desc.usage = (state == FFX_RESOURCE_STATE_UNORDERED_ACCESS)
+        ? FFX_RESOURCE_USAGE_UAV : FFX_RESOURCE_USAGE_READ_ONLY;
+    if (format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D16_UNORM) {
+        desc.usage = static_cast<FfxResourceUsage>(desc.usage | FFX_RESOURCE_USAGE_DEPTHTARGET);
+    }
 
     // Use the proper FFX SDK function to create the resource
     // The name parameter is used for debugging
@@ -647,6 +741,8 @@ VkFormat ffxSurfaceFormatToVkFormat(FfxSurfaceFormat format) {
         case FFX_SURFACE_FORMAT_R8_UNORM: return VK_FORMAT_R8_UNORM;
         case FFX_SURFACE_FORMAT_R8G8_UNORM: return VK_FORMAT_R8G8_UNORM;
         case FFX_SURFACE_FORMAT_R16G16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
+        case FFX_SURFACE_FORMAT_R16G16_SINT: return VK_FORMAT_R16G16_SINT;
+        case FFX_SURFACE_FORMAT_R32_UINT: return VK_FORMAT_R32_UINT;
         default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -662,6 +758,8 @@ FfxSurfaceFormat vkFormatToFfxSurfaceFormat(VkFormat format) {
         case VK_FORMAT_R8_UNORM: return FFX_SURFACE_FORMAT_R8_UNORM;
         case VK_FORMAT_R8G8_UNORM: return FFX_SURFACE_FORMAT_R8G8_UNORM;
         case VK_FORMAT_R16G16_SFLOAT: return FFX_SURFACE_FORMAT_R16G16_FLOAT;
+        case VK_FORMAT_R16G16_SINT: return FFX_SURFACE_FORMAT_R16G16_SINT;
+        case VK_FORMAT_R32_UINT: return FFX_SURFACE_FORMAT_R32_UINT;
         default: return FFX_SURFACE_FORMAT_UNKNOWN;
     }
 }

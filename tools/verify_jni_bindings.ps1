@@ -134,18 +134,17 @@ if (-not $ClassDir) {
 }
 
 if (-not $DllPath) {
-    $nativeDir = Join-Path $RepoRoot 'src\main\resources\native\windows\x64'
-    $preferred = Join-Path $nativeDir 'fsr3_vulkanmod.dll'   # FSR3Constants.NATIVE_LIBRARY_WINDOWS
-    $fallback = Join-Path $nativeDir 'fsr_native.dll'
-    if (Test-Path $preferred) {
-        $DllPath = $preferred
+    $staged = Join-Path $RepoRoot 'build\native-runtime\fsr_native.dll'
+    $built = Join-Path $RepoRoot 'src\main\cpp\dist_native\fsr_native.dll'
+    $prebuilt = Join-Path $RepoRoot 'src\main\resources\native\windows\x64\fsr_native.dll'
+    if (Test-Path $staged) {
+        $DllPath = $staged
     }
-    elseif (Test-Path $fallback) {
-        $DllPath = $fallback
-        Write-Host "提示: 未找到 fsr3_vulkanmod.dll，回退到 fsr_native.dll" -ForegroundColor Yellow
+    elseif (Test-Path $built) {
+        $DllPath = $built
     }
     else {
-        $DllPath = $preferred
+        $DllPath = $prebuilt
     }
 }
 

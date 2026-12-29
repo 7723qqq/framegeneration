@@ -348,22 +348,13 @@ bool FSR3Pipeline::InitializeFSR3() {
     PipelineDescription desc;
     desc.type = PipelineType::Graphics;
 
-    std::string shaderPath = "shaders/fsr3_upscale.comp.spv";
+    std::string shaderPath = "fsr3_upscale.spv";
 
     std::vector<uint32_t> spirv = LoadSPIRVFile(shaderPath);
 
     if (spirv.empty()) {
-        LOG_ERROR("FSR3Pipeline", "Failed to load FSR3 shader SPIR-V file: " + shaderPath);
-        LOG_INFO("FSR3Pipeline", "Trying fallback path: fsr3_upscale.comp.spv");
-
-        spirv = LoadSPIRVFile("fsr3_upscale.comp.spv");
-
-        if (spirv.empty()) {
-            LOG_ERROR("FSR3Pipeline", "Failed to load FSR3 shader from fallback path");
-            LOG_INFO("FSR3Pipeline", "Please ensure SPIR-V shader files are compiled and placed in the shaders directory");
-            LOG_INFO("FSR3Pipeline", "Compile using: glslangValidator -V --target-env vulkan1.2 -o fsr3_upscale.comp.spv fsr3_upscale.glsl");
-            return false;
-        }
+        LOG_ERROR("FSR3Pipeline", "Failed to load required FSR3 shader: " + shaderPath);
+        return false;
     }
 
     VkShaderModuleCreateInfo createInfo = {};

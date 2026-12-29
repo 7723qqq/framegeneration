@@ -255,8 +255,10 @@ struct VulkanSharedImageInfo {
     uint32_t height;
     uint64_t vkImageId;
     VkDeviceMemory deviceMemory;
-    uint32_t memorySize;
+    VkDeviceSize memorySize;
     VkFormat format;
+    uint32_t glTexture = 0;
+    uint32_t glMemoryObject = 0;
 };
 
 /** @brief Blend Uniforms NN */

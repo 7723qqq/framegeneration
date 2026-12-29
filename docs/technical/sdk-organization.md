@@ -2,6 +2,8 @@
 
 更新时间: 2026-04-10
 
+> **历史记录（2026-11-04 标注）**：下文目录与整合脚本仅用于追溯，不是当前构建输入。当前 SDK 版本唯一来源是根目录 `gradle.properties` 的 `fidelityfx_sdk_version`；native 输入、暂存和哈希生成规则以 `AGENTS.md` 与 `src/main/cpp/NATIVE_STATUS.md` 为准。不要按本文旧路径恢复 SDK 副本。
+
 ---
 
 ## 一、SDK 存放位置

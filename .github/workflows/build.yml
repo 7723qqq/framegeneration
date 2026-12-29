@@ -141,7 +141,7 @@ jobs:
         run: |
           cd src/main/cpp
           cmake --build build --config Debug 2>&1 |
-            Select-String -Pattern "warning" |
+            Select-String -Pattern "warning C[0-9]+" |
             Measure-Object |
             Select-Object -ExpandProperty Count |
             Out-File -FilePath warnings_count.txt
@@ -150,12 +150,12 @@ jobs:
         run: |
           cd src/main/cpp
           $warnings = [int](Get-Content warnings_count.txt)
-          Write-Host "Total warnings: $warnings"
-          if ($warnings -gt 100) {
-            Write-Host "Warning threshold exceeded (100)"
+          Write-Host "Total compiler warnings: $warnings"
+          if ($warnings -gt 0) {
+            Write-Host "Compiler warnings must be zero (found $warnings)"
             exit 1
           }
-          Write-Host "Warnings within acceptable range"
+          Write-Host "No compiler warnings"
 
   # Integration Tests
   integration-test:

@@ -471,7 +471,6 @@ JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_generateInterpo
     }
 
     VkImage inputImage1 = reinterpret_cast<VkImage>(static_cast<uintptr_t>(colorTex1));
-    VkImage inputImage2 = reinterpret_cast<VkImage>(static_cast<uintptr_t>(colorTex2));
     (void)depthTex1; (void)depthTex2; (void)motionTex;
 
     VkExtent2D currentExtent = GetSwapchainExtent();

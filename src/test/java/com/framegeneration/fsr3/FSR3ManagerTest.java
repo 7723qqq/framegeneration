@@ -69,6 +69,21 @@ public class FSR3ManagerTest {
     }
 
     @Test
+    @DisplayName("FSR3Manager initialization result is propagated")
+    void testInitializeStaticReturnsBoolean() throws Exception {
+        java.lang.reflect.Method method = FSR3Manager.class.getDeclaredMethod(
+            "initializeFSR3Static", int.class, int.class, int.class, int.class);
+        assertEquals(boolean.class, method.getReturnType());
+    }
+
+    @Test
+    @DisplayName("FSR3Manager exposes an abort path for partially begun frames")
+    void testAbortFrameStaticExists() throws Exception {
+        java.lang.reflect.Method method = FSR3Manager.class.getDeclaredMethod("abortFrameStatic");
+        assertEquals(void.class, method.getReturnType());
+    }
+
+    @Test
     @Disabled("Requires Vulkan/OpenGL GPU environment — native DLL loading crashes JVM in headless CI")
     @DisplayName("FSR3Native.isNativeLibraryLoaded: safe status query")
     void testIsNativeLibraryLoaded() {

@@ -42,7 +42,9 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <exception>
+#include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include <atomic>
 
@@ -184,6 +186,31 @@ inline void logFormattedVa(Level level, const char* file, int line,
 }
 
 /**
+ * @brief Convert a formatted-log argument to a form that is safe to pass to a
+ * C variadic function. std::string is passed by value in the log macros, which
+ * MSVC flags as non-portable (C4840); use its NUL-terminated buffer instead.
+ */
+inline const char* toVariadicArg(const std::string& value) {
+    return value.c_str();
+}
+
+/** Non-const lvalues must also resolve to the const char* overload above. */
+inline const char* toVariadicArg(std::string& value) {
+    return value.c_str();
+}
+
+/** Rvalues stay alive until the end of the enclosing snprintf full-expression. */
+inline const char* toVariadicArg(std::string&& value) {
+    return value.c_str();
+}
+
+template<typename T>
+inline std::enable_if_t<!std::is_same_v<std::decay_t<T>, std::string>, T&&>
+toVariadicArg(T&& value) {
+    return std::forward<T>(value);
+}
+
+/**
  * @brief Formatted string log
  */
 template<typename... Args>
@@ -194,7 +221,7 @@ inline void logFormatted(Level level, const char* file, int line,
     printf("[%s][%s] ", g_moduleName, levelToString(level));
 
     char buffer[4096];
-    int len = snprintf(buffer, sizeof(buffer), fmt, args...);
+    int len = snprintf(buffer, sizeof(buffer), fmt, toVariadicArg(std::forward<Args>(args))...);
     if (len > 0 && static_cast<size_t>(len) < sizeof(buffer)) {
         printf("%s", buffer);
     }

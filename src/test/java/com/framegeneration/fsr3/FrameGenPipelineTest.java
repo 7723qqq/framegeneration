@@ -63,11 +63,28 @@ class FrameGenPipelineTest {
         assertNativeMethodExists(clazz, "nativeFrameInterpolationCreate",
             int.class, int.class, int.class, int.class, boolean.class, boolean.class);
         assertNativeMethodExists(clazz, "nativeFrameInterpolationDestroy");
-        assertNativeMethodExists(clazz, "nativePrepareFrameForInterpolation", long.class, long.class, long.class);
+        assertNativeMethodExists(clazz, "nativePrepareFrameForInterpolation",
+            long.class, long.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class, long.class);
         assertNativeMethodExists(clazz, "nativeDispatchFrameInterpolationOfficial",
             long.class, long.class, long.class, long.class,
             float.class, long.class, boolean.class,
             float.class, float.class, float.class);
+        assertNativeMethodExists(clazz, "nativeProcessOfficialFrameInterpolation",
+            long.class, long.class, long.class,
+            float.class, float.class, float.class, long.class, boolean.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class,
+            float.class, float.class, float.class);
+        assertNativeMethodExists(clazz, "nativeGetFrameInterpolationInputView");
+        assertNativeMethodExists(clazz, "nativeGetFrameInterpolationOutputView");
         assertNativeMethodExists(clazz, "nativeGetOpticalFlowVectorImage");
         assertNativeMethodExists(clazz, "nativeGetOpticalFlowSCDImage");
         assertNativeMethodExists(clazz, "nativeGetDilatedDepthImage");
@@ -82,6 +99,15 @@ class FrameGenPipelineTest {
             long.class, long.class, long.class, int.class,
             int.class, int.class, int.class, int.class,
             boolean.class, boolean.class, boolean.class, boolean.class);
+        assertNativeMethodExists(clazz, "isFSR4VersionSupported", int.class);
+        assertNativeMethodExists(clazz, "nativeInitializeFSR4ZeroCopy",
+            int.class, int.class, int.class, int.class);
+        assertNativeMethodExists(clazz, "nativeCleanupFSR4ZeroCopy");
+        assertNativeMethodExists(clazz, "dispatchFSR4ZeroCopy",
+            long.class, long.class, long.class, long.class, long.class, long.class,
+            int.class, int.class,
+            float.class, float.class, float.class, float.class, float.class, float.class,
+            boolean.class, float.class, float.class, float.class, float.class, long.class);
     }
 
     @Test

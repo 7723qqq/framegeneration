@@ -2,6 +2,7 @@
 #include "fsr_jni_impl.h"
 #include "fsr_jni_base.h"
 #include "fsr3_vulkan_utils.h"
+#include "ffx_opengl_backend.h"
 
 // Line 2058-2197
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_importGLTexture__JIIIIJ(
@@ -129,7 +130,7 @@ FSR_JNI_ENV_CHECK(env, 0);
     info.height = static_cast<uint32_t>(height);
     info.vkImageId = imageKey;
     info.deviceMemory = deviceMemory;
-    info.memorySize = static_cast<uint32_t>(memReqs.size);
+    info.memorySize = memReqs.size;
     info.format = vkFormat;
     g_vkSharedImages[imageKey] = info;
 
@@ -172,10 +173,10 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_releaseTexture__
     auto it = g_vkSharedImages.find(static_cast<uint64_t>(texturePtr));
     if (it != g_vkSharedImages.end()) {
         VulkanSharedImageInfo& info = it->second;
-        LOGD("[releaseTexture] Found tracked VK image: 0x%llX, memory: 0x%llX, size: %u",
+        LOGD("[releaseTexture] Found tracked VK image: 0x%llX, memory: 0x%llX, size: %llu",
              (unsigned long long)info.vkImageId,
              (unsigned long long)info.deviceMemory,
-             info.memorySize);
+             (unsigned long long)info.memorySize);
 
         if (fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice() != VK_NULL_HANDLE && info.vkImageId != 0) {
             VkImage vkImg = reinterpret_cast<VkImage>(static_cast<uintptr_t>(info.vkImageId));
@@ -196,6 +197,12 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_releaseTexture__
         }
 #endif
 
+        if (info.glMemoryObject != 0 && FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT) {
+            FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT(1, &info.glMemoryObject);
+        }
+        if (info.glTexture != 0) {
+            glDeleteTextures(1, &info.glTexture);
+        }
         g_vkSharedImages.erase(it);
         LOGD("[releaseTexture] Removed from tracking map");
     } else {

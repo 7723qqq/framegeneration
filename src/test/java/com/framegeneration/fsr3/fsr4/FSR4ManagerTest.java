@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
 
+import com.framegeneration.fsr3.FSR3CameraJitter;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -45,41 +49,17 @@ public class FSR4ManagerTest {
     // ========================================================================
 
     @Test
-    @DisplayName("FSR4Mode: enum has exactly 4 values")
-    void testFSR4ModeCount() {
-        FSR4Manager.FSR4Mode[] modes = FSR4Manager.FSR4Mode.values();
-        assertEquals(4, modes.length, "FSR4Mode should have 4 values");
-    }
-
-    @Test
-    @DisplayName("FSR4Mode: ordinal and id match each value")
+    @DisplayName("FSR4Mode: only disabled and the real Vulkan backend remain")
     void testFSR4ModeValues() {
+        FSR4Manager.FSR4Mode[] modes = FSR4Manager.FSR4Mode.values();
+        assertEquals(2, modes.length);
         assertAll(
             () -> assertEquals(0, FSR4Manager.FSR4Mode.DISABLED.getId()),
-            () -> assertEquals(1, FSR4Manager.FSR4Mode.OFFICIAL_SDK.getId()),
-            () -> assertEquals(2, FSR4Manager.FSR4Mode.LIGHTWEIGHT_CNN.getId()),
-            () -> assertEquals(3, FSR4Manager.FSR4Mode.BILINEAR.getId())
-        );
-    }
-
-    @Test
-    @DisplayName("FSR4Mode: name matches expected display strings")
-    void testFSR4ModeNames() {
-        assertAll(
+            () -> assertEquals(1, FSR4Manager.FSR4Mode.VULKAN.getId()),
             () -> assertEquals("Disabled", FSR4Manager.FSR4Mode.DISABLED.getName()),
-            () -> assertEquals("Official SDK (FP8)", FSR4Manager.FSR4Mode.OFFICIAL_SDK.getName()),
-            () -> assertEquals("Lightweight CNN", FSR4Manager.FSR4Mode.LIGHTWEIGHT_CNN.getName()),
-            () -> assertEquals("Bilinear Fallback", FSR4Manager.FSR4Mode.BILINEAR.getName())
+            () -> assertEquals("Vulkan (ML or non-ML shader fallback)",
+                FSR4Manager.FSR4Mode.VULKAN.getName())
         );
-    }
-
-    @Test
-    @DisplayName("FSR4Mode: ordinal matches id for all values")
-    void testFSR4ModeOrdinalMatchesId() {
-        for (FSR4Manager.FSR4Mode mode : FSR4Manager.FSR4Mode.values()) {
-            assertEquals(mode.ordinal(), mode.getId(),
-                "ordinal should match getId() for " + mode.name());
-        }
     }
 
     // ========================================================================
@@ -231,5 +211,60 @@ public class FSR4ManagerTest {
     void testGetFallbackReasonDefault() {
         assertEquals("", manager.getFallbackReason(),
             "getFallbackReason() should default to empty string");
+    }
+
+    @Test
+    @DisplayName("FrameDescription: main chain and AI API share the complete snapshot")
+    void testFrameDescriptionUsesCompleteSnapshot() {
+        FSR4Manager.TextureSet textures = new FSR4Manager.TextureSet(
+            11, 12, 13, 14, 15, 16, 17, 21, 22,
+            1280, 720, 1920, 1080);
+        FSR3CameraJitter.CameraParameters camera =
+            new FSR3CameraJitter.CameraParameters(0.05f, 1000.0f, 1.0472f, true);
+        FSR3CameraJitter.CameraTransform transform = new FSR3CameraJitter.CameraTransform(
+            new Vector3f(1, 2, 3), new Vector3f(0, 1, 0),
+            new Vector3f(1, 0, 0), new Vector3f(0, 0, -1));
+        FSR3CameraJitter.FrameSnapshot snapshot = new FSR3CameraJitter.FrameSnapshot(
+            42, 0.125f, -0.25f, camera, transform, new Matrix4f(), true);
+
+        FSR4Manager.FrameDescription description = FSR4Manager.FrameDescription.fromSnapshot(
+            textures, snapshot, 1280.0f, 720.0f, 16.67f, 1.0f, 0.5f, true, true);
+
+        assertTrue(description.isValidForZeroCopy());
+        assertTrue(description.isValidForAI());
+        assertEquals(42, description.frameIndex());
+        assertEquals(14, description.textures().exposureTexture());
+        assertEquals(15, description.textures().reactiveTexture());
+        assertEquals(16, description.textures().transparencyTexture());
+        assertEquals(1280.0f, description.motionVectorScaleX());
+        assertEquals(16.67f, description.deltaTimeMs());
+        assertTrue(description.reset());
+        assertSame(transform, description.transform());
+    }
+
+    @Test
+    @DisplayName("FrameDescription: rejects missing temporal textures")
+    void testFrameDescriptionRejectsMissingTemporalTextures() {
+        FSR4Manager.TextureSet textures = new FSR4Manager.TextureSet(
+            11, 0, 0, 0, 15, 16, 17, 21, 22,
+            1280, 720, 1920, 1080);
+        FSR3CameraJitter.CameraParameters camera =
+            new FSR3CameraJitter.CameraParameters(0.05f, 1000.0f, 1.0472f, true);
+        FSR3CameraJitter.CameraTransform transform = new FSR3CameraJitter.CameraTransform(
+            new Vector3f(), new Vector3f(0, 1, 0),
+            new Vector3f(1, 0, 0), new Vector3f(0, 0, -1));
+        FSR3CameraJitter.FrameSnapshot snapshot = new FSR3CameraJitter.FrameSnapshot(
+            1, 0, 0, camera, transform, new Matrix4f(), false);
+        FSR4Manager.FrameDescription description = FSR4Manager.FrameDescription.fromSnapshot(
+            textures, snapshot, 1280.0f, 720.0f, 16.67f, 1.0f, 0.5f, true, true);
+
+        assertFalse(description.isValidForZeroCopy());
+        assertFalse(description.isValidForAI());
+    }
+
+    @Test
+    @DisplayName("cleanup: returns native ownership release result")
+    void testCleanupReturnsBoolean() throws Exception {
+        assertEquals(boolean.class, FSR4Manager.class.getMethod("cleanup").getReturnType());
     }
 }

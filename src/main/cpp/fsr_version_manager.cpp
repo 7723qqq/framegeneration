@@ -1026,7 +1026,6 @@ FSR3Result FSRManager_CheckVersionCompatibility(FSR3Context context, FSRVersion 
 
     std::lock_guard<std::mutex> lock(g_versionManagerMutex);
 
-    FSRManagerContextInternal* mgr = (FSRManagerContextInternal*)context;
     *outIsCompatible = 0;
 
     if (outReason && reasonBufferSize > 0) {
@@ -1075,7 +1074,6 @@ FSR3Result FSRManager_CheckVersionCompatibility(FSR3Context context, FSRVersion 
         case FSR_VERSION_FSR2_2:
         case FSR_VERSION_FSR2_3: {
             bool vulkanOk = vkCaps.supportsVulkan11;
-            bool subgroupOk = vkCaps.supportsSubgroupOperations;
             bool vramOk = devCaps.totalVRAM >= FSR_VRAM_REQUIREMENT_FSR2;
 
             if (!vulkanOk) {
@@ -1215,23 +1213,6 @@ static bool CheckSubgroupSupport(void* physicalDevice) {
         VK_SUBGROUP_FEATURE_BALLOT_BIT;
 
     return (subgroupProps.supportedOperations & requiredFlags) == requiredFlags;
-}
-
-static bool CheckFSR3FrameGenerationSupport(void* physicalDevice, void* device) {
-    if (!physicalDevice) {
-        return false;
-    }
-
-    VkPhysicalDevice physDev = (VkPhysicalDevice)physicalDevice;
-
-    VkPhysicalDeviceProperties props;
-    vkGetPhysicalDeviceProperties(physDev, &props);
-
-    if (props.apiVersion < VK_API_VERSION_1_2) {
-        return false;
-    }
-
-    return true;
 }
 
 static bool CheckMLHardwareSupport(void* physicalDevice, void* device) {

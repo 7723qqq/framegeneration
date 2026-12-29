@@ -9,6 +9,9 @@
 
 class FencePool {
 public:
+    FencePool() : device_(VK_NULL_HANDLE), maxPoolSize_(32), initialized_(false) {}
+    ~FencePool() { Destroy(); }
+
     static FencePool& Instance() {
         static FencePool instance;
         return instance;
@@ -17,7 +20,7 @@ public:
     bool Initialize(VkDevice device, uint32_t initialSize = 32) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (initialized_) {
-            return true;
+            return device_ == device;
         }
         
         device_ = device;
@@ -126,6 +129,26 @@ public:
         }
     }
 
+    void ReleaseUnsubmitted(VkFence fence) {
+        if (fence == VK_NULL_HANDLE) {
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = inUseFences_.find((uint64_t)fence);
+        if (it == inUseFences_.end()) {
+            return;
+        }
+        inUseFences_.erase(it);
+
+        if (device_ != VK_NULL_HANDLE &&
+            vkResetFences(device_, 1, &fence) != VK_SUCCESS) {
+            vkDestroyFence(device_, fence, nullptr);
+            return;
+        }
+        availableFences_.push(fence);
+    }
+
     bool IsInitialized() const {
         return initialized_;
     }
@@ -141,9 +164,6 @@ public:
     }
 
 private:
-    FencePool() : device_(VK_NULL_HANDLE), maxPoolSize_(32), initialized_(false) {}
-    ~FencePool() { Destroy(); }
-    
     FencePool(const FencePool&) = delete;
     FencePool& operator=(const FencePool&) = delete;
 

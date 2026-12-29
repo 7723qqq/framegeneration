@@ -61,6 +61,26 @@ endif()
 
 project(fsr3_vulkanmod VERSION 1.0.0 LANGUAGES CXX)
 
+set(FIDELITYFX_SDK_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../gradle.properties")
+file(STRINGS "${FIDELITYFX_SDK_VERSION_FILE}" _fidelityfx_sdk_version_entry
+    REGEX "^fidelityfx_sdk_version=[0-9]+\\.[0-9]+\\.[0-9]+$")
+if(NOT _fidelityfx_sdk_version_entry)
+    message(FATAL_ERROR "fidelityfx_sdk_version is missing or invalid in ${FIDELITYFX_SDK_VERSION_FILE}")
+endif()
+string(REGEX REPLACE "^fidelityfx_sdk_version=" "" FIDELITYFX_SDK_VERSION
+    "${_fidelityfx_sdk_version_entry}")
+string(REPLACE "." ";" _fidelityfx_sdk_version_parts "${FIDELITYFX_SDK_VERSION}")
+list(GET _fidelityfx_sdk_version_parts 0 FIDELITYFX_SDK_VERSION_MAJOR)
+list(GET _fidelityfx_sdk_version_parts 1 FIDELITYFX_SDK_VERSION_MINOR)
+list(GET _fidelityfx_sdk_version_parts 2 FIDELITYFX_SDK_VERSION_PATCH)
+add_compile_definitions(
+    FIDELITYFX_SDK_VERSION_MAJOR=${FIDELITYFX_SDK_VERSION_MAJOR}
+    FIDELITYFX_SDK_VERSION_MINOR=${FIDELITYFX_SDK_VERSION_MINOR}
+    FIDELITYFX_SDK_VERSION_PATCH=${FIDELITYFX_SDK_VERSION_PATCH}
+    FIDELITYFX_SDK_VERSION_STRING="${FIDELITYFX_SDK_VERSION}"
+)
+message(STATUS "FidelityFX SDK distribution version: ${FIDELITYFX_SDK_VERSION}")
+
 set(PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -78,8 +98,9 @@ add_library(fsr3_compiler_flags INTERFACE)
 # Set C++ standard
 target_compile_features(fsr3_compiler_flags INTERFACE cxx_std_20)
 
-# Enable highest warning levels. Warnings-as-errors is opt-in because the tree
-# carries experimental FSR4/interop code paths with known warnings.
+# Enable highest warning levels. Warnings-as-errors is on by default: the tree is
+# warning-clean as of batch B8a, so any new warning must be fixed or explicitly
+# suppressed at the narrowest possible scope.
 # FFX external source code (ffx_official target) is compiled separately with /W3 only
 if(MSVC)
     target_compile_options(fsr3_compiler_flags INTERFACE
@@ -101,6 +122,10 @@ if(MSVC)
     target_compile_definitions(fsr3_compiler_flags INTERFACE 
         NOMINMAX
         WIN32_LEAN_AND_MEAN
+        # The codebase deliberately uses the portable C runtime string/file APIs
+        # (strncpy/fopen/getenv/sscanf/strncat); MSVC deprecates them without a
+        # functional replacement that is both portable and warning-free here.
+        _CRT_SECURE_NO_WARNINGS
         _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS
     )
     # Enable symbol visibility for DLL exports (FFX_API_EXPORT)
@@ -202,8 +227,8 @@ find_package(Vulkan REQUIRED)
 set(ONNXRUNTIME_DIR "${CMAKE_SOURCE_DIR}/../../../external/onnxruntime")
 set(ONNXRUNTIME_INCLUDE_DIR "${ONNXRUNTIME_DIR}/include")
 set(ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_DIR}/lib")
-option(FSR_ENABLE_FFX_OFFICIAL_SOURCE "Build vendored FidelityFX official sources" OFF)
-option(FSR_WARNINGS_AS_ERRORS "Treat project compiler warnings as errors" OFF)
+option(FSR_ENABLE_FFX_OFFICIAL_SOURCE "Build vendored FidelityFX official sources" ON)
+option(FSR_WARNINGS_AS_ERRORS "Treat project compiler warnings as errors" ON)
 
 if(EXISTS "${ONNXRUNTIME_INCLUDE_DIR}/onnxruntime_cxx_api.h")
     set(ONNXRUNTIME_FOUND TRUE)
@@ -351,7 +376,7 @@ if (JNI_FOUND)
         ${CMAKE_SOURCE_DIR}/fsr_jni_all_versions.cpp   # FSRAllVersions JNI wrappers (19 functions)
         ${CMAKE_SOURCE_DIR}/fsr_jni_helpers.cpp        # Non-JNI helper functions (10 functions)
 
-        # Native-prefixed JNI method implementations (25 functions)
+        # Legacy/native-prefixed JNI implementations
         ${CMAKE_SOURCE_DIR}/fsr_jni_native_stubs.cpp
 
         # Other JNI related files (DISABLED - old SDK incompatible)
@@ -468,14 +493,13 @@ set(SOURCES
     #   could never be linked by JVM (Java uses camelCase). Internal helpers
     #   (blendOutputsInternal, dispatchFSR3Fallback, dispatchFSR3UpscaleComplete) were only
     #   called by the dead JNI functions. createLightweightNNPipelineInternal(1-arg) was never
-    #   called — the 5-arg version in fsr_jni_fsr4.cpp is the canonical implementation.
+    #   called — the 5-arg version in fsr_jni_fsr4_ai_v2.cpp is the canonical implementation.
     #   Archived to archived_cpp/.
-    #
-    # EXCLUDED from the build (retained on disk for reference only):
-    #   fsr3_integration_manager.cpp  — no translation unit includes its header and no
-    #     symbol from it is referenced. The live FSR3 managers are fsr3_core_manager
+    # Removed dead managers:
+    #   fsr3_integration_manager.{h,cpp} — no translation unit included its header and no
+    #     symbol from it was referenced. The live FSR3 managers are fsr3_core_manager
     #     (context/config) and fsr3_manager (pipeline).
-    #   render_backend_manager.cpp    — zero includers, zero symbol references.
+    #   render_backend_manager.{h,cpp}   — zero includers, zero symbol references.
     #     render_backends.cpp is the backend registry actually used by
     #     fsr3_render_pipeline, so it stays in the build.
     render_backends.cpp
@@ -553,8 +577,13 @@ set(SOURCES
 
     # 
     fsr3_zerocopy_impl.cpp
+    fsr3_zerocopy_resources.cpp
+    fsr3_zerocopy_lifecycle.cpp
+    fsr3_zerocopy_sync.cpp
+    fsr3_zerocopy_manager.cpp
+    fsr3_zerocopy_pipeline.cpp
+    fsr3_zerocopy_frame.cpp
     zerocopy_runtime_verifier.cpp
-    zerocopy_degradation_manager.cpp
     vulkan_context_impl.cpp
     vulkan_resource_manager.cpp
     command_buffer_pool.cpp
@@ -620,7 +649,6 @@ set(SOURCES
     
     # Matrix capture for motion vectors
     matrix_capture.cpp
-    fsr_missing_impl.cpp
     
     # Cross-platform interop
     fsr3_cross_platform_interop.cpp
@@ -638,9 +666,8 @@ set(SOURCES
     # FSR3 Anti-Lag
     fsr3_anti_lag.cpp
 
-    # FSR3 complete/real implementations
-    # fsr3_complete_implementation.cpp  # DISABLED: FSR3Context namespace conflict with FFX SDK types
-    # fsr3_real_implementation.cpp      # DISABLED: depends on fsr3_complete_implementation
+    # Removed dead FSR3 complete/real implementations (namespace conflict with FFX SDK
+    # types and zero external references); fsr3_official_framegen is the live path.
     fsr3_official_framegen.cpp
     fsr3_profiler.cpp
 
@@ -736,20 +763,14 @@ set(SOURCES
 )
 
 set(FFX_SOURCES
-    ${FFX_OFFICIAL_DIR}/src/components/fsr1/ffx_fsr1.cpp
-    ${FFX_OFFICIAL_DIR}/src/components/fsr2/ffx_fsr2.cpp
-    ${FFX_OFFICIAL_DIR}/src/components/fsr3/ffx_fsr3.cpp
-    ${FFX_OFFICIAL_DIR}/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
     ${FFX_OFFICIAL_DIR}/src/components/frameinterpolation/ffx_frameinterpolation.cpp
     ${FFX_OFFICIAL_DIR}/src/components/opticalflow/ffx_opticalflow.cpp
     ${FFX_OFFICIAL_DIR}/src/components/spd/ffx_spd.cpp
     ${FFX_OFFICIAL_DIR}/src/shared/ffx_object_management.cpp
     ${FFX_OFFICIAL_DIR}/src/shared/ffx_assert.cpp
-    ${FFX_OFFICIAL_DIR}/src/backends/vk/ffx_vk.cpp
+    ${FFX_OFFICIAL_DIR}/src/shared/ffx_message.cpp
+    ${FFX_OFFICIAL_DIR}/src/shared/ffx_breadcrumbs_list.cpp
     ${FFX_OFFICIAL_DIR}/src/backends/shared/ffx_shader_blobs.cpp
-    ${FFX_OFFICIAL_DIR}/src/backends/shared/blob_accessors/ffx_fsr1_shaderblobs.cpp
-    ${FFX_OFFICIAL_DIR}/src/backends/shared/blob_accessors/ffx_fsr2_shaderblobs.cpp
-    ${FFX_OFFICIAL_DIR}/src/backends/shared/blob_accessors/ffx_fsr3upscaler_shaderblobs.cpp
     ${FFX_OFFICIAL_DIR}/src/backends/shared/blob_accessors/ffx_frameinterpolation_shaderblobs.cpp
     ${FFX_OFFICIAL_DIR}/src/backends/shared/blob_accessors/ffx_opticalflow_shaderblobs.cpp
     ${FFX_OFFICIAL_DIR}/src/backends/shared/blob_accessors/ffx_spd_shaderblobs.cpp
@@ -758,7 +779,7 @@ set(FFX_SOURCES
 # Check if FFX official SDK sources exist (optional dependency)
 set(FFX_SDK_AVAILABLE FALSE)
 set(FFX_SDK_HEADERS_AVAILABLE FALSE)
-if(FSR_ENABLE_FFX_OFFICIAL_SOURCE AND EXISTS "${FFX_OFFICIAL_DIR}/src/components/fsr1/ffx_fsr1.cpp")
+if(FSR_ENABLE_FFX_OFFICIAL_SOURCE AND EXISTS "${FFX_OFFICIAL_DIR}/src/components/frameinterpolation/ffx_frameinterpolation.cpp")
     set(FFX_SDK_AVAILABLE TRUE)
     message(STATUS "FFX Official SDK: ENABLED")
     # Also check headers
@@ -772,14 +793,14 @@ else()
     if(FSR_ENABLE_FFX_OFFICIAL_SOURCE)
         message(WARNING
             "FFX Official SDK: ENABLED in configuration but sources are MISSING from "
-            "${FFX_OFFICIAL_DIR}/src/components/fsr1/ffx_fsr1.cpp\n"
-            "  The vendored FidelityFX sources will not be compiled.")
+            "${FFX_OFFICIAL_DIR}/src/components/frameinterpolation/ffx_frameinterpolation.cpp\n"
+            "  The vendored OF/FI sources cannot be compiled.")
     else()
         message(WARNING
             "FFX Official SDK: NOT COMPILED (FSR_ENABLE_FFX_OFFICIAL_SOURCE=OFF)\n"
-            "  The 78 vendored sources under fidelityfx-official/ are excluded. "
-            "FFX entry points resolve against the prebuilt libraries in lib/ instead. "
-            "Set -DFSR_ENABLE_FFX_OFFICIAL_SOURCE=ON to build from the vendored tree.")
+            "  The vendored OF/FI sources are excluded. "
+            "The prebuilt FI library does not provide ffxFrameInterpolationPrepare, "
+            "so the official frame-interpolation chain requires ON.")
     endif()
 endif()
 
@@ -856,7 +877,6 @@ set(HEADERS
 
     # 
     render_backend.h
-    # render_backend_manager.h — excluded from the build (see SOURCES note)
     vulkan_context.h
     vulkan_resource_manager.h
     vulkan_swapchain.h
@@ -869,8 +889,8 @@ set(HEADERS
 
     # 
     fsr3_zerocopy_impl.h
+    fsr3_zerocopy_internal.h
     zerocopy_runtime_verifier.h
-    zerocopy_degradation_manager.h
 
     # GPU 
     amd_gpu_profile_manager.h
@@ -890,11 +910,8 @@ set(HEADERS
     fsr3_command_manager.h
 
     # 
-    # fsr3_integration_manager.h — excluded from the build (see SOURCES note)
     fsr3_sdk_integration.h
     fsr3_native.h
-    fsr3_real_implementation.h
-    fsr3_complete_implementation.h
 
     # FSR3 （）
     fsr3_render_pipeline.h
@@ -975,7 +992,10 @@ if(WIN32)
     target_compile_definitions(ffx_official PRIVATE VK_USE_PLATFORM_WIN32_KHR)
 endif()
 if(MSVC)
-    target_compile_options(ffx_official PRIVATE /W3 /MP)
+    # Vendored FidelityFX SDK shader-blob code uses a switch that expands to no
+    # cases under the SDK's own macro configuration (C4065). It is third-party
+    # source, so the warning is suppressed here instead of editing the SDK.
+    target_compile_options(ffx_official PRIVATE /W3 /MP /wd4065)
 else()
     target_compile_options(ffx_official PRIVATE -Wall -Wextra)
 endif()
@@ -1005,6 +1025,12 @@ endif()
 
 target_compile_definitions(fsr_native PRIVATE FRAMEGENERATION_MOD_VERSION="1.2.1")
 
+# The mod shares textures between OpenGL (Minecraft's context) and Vulkan.
+# VulkanContext::CheckGLInteropSupport() only probes the device features that
+# matter for that sharing when this is defined; without it the check always
+# reports "not supported" and the zero-copy path is skipped.
+target_compile_definitions(fsr_native PRIVATE FSR3_USE_OPENGL FSR1_OPENGL_SUPPORT=1)
+
 target_link_libraries(fsr_native PRIVATE
     ${Vulkan_LIBRARIES}
     ${JNI_LIBRARIES}
@@ -1021,18 +1047,21 @@ target_link_libraries(fsr_native PRIVATE
     delayimp
     wininet
 )
-# Link FFX SDK libraries
+# Link non-overlapping prebuilt upscalers/backend. FI/OF/SPD come from the
+# vendored sources so the Prepare API and its shader blobs share one generation.
 if(EXISTS "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3upscaler_x64.lib")
     target_link_libraries(fsr_native PRIVATE
         "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3upscaler_x64.lib"
         "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3_x64.lib"
         "${CMAKE_SOURCE_DIR}/lib/ffx_backend_vk_x64.lib"
-        "${CMAKE_SOURCE_DIR}/lib/ffx_frameinterpolation_x64.lib"
-        "${CMAKE_SOURCE_DIR}/lib/ffx_opticalflow_x64.lib"
         "${CMAKE_SOURCE_DIR}/lib/ffx_fsr1_x64.lib"
         "${CMAKE_SOURCE_DIR}/lib/ffx_fsr2_x64.lib"
-        "${CMAKE_SOURCE_DIR}/lib/ffx_spd_x64.lib"
     )
+    if(NOT FFX_SDK_AVAILABLE)
+        message(FATAL_ERROR
+            "The prebuilt FI library lacks ffxFrameInterpolationPrepare. "
+            "Enable FSR_ENABLE_FFX_OFFICIAL_SOURCE for the official OF/FI chain.")
+    endif()
     target_compile_definitions(fsr_native PRIVATE FFX_STATIC_LIB FFX_FSR3UPSCALER)
 endif()
 
@@ -1100,6 +1129,12 @@ target_link_libraries(framegen_interceptor PRIVATE
 # Link FFX SDK if available
 if(FFX_SDK_AVAILABLE)
     target_link_libraries(framegen_interceptor PRIVATE ffx_official)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3upscaler_x64.lib")
+        target_link_libraries(framegen_interceptor PRIVATE
+            "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3upscaler_x64.lib"
+            "${CMAKE_SOURCE_DIR}/lib/ffx_fsr3_x64.lib"
+            "${CMAKE_SOURCE_DIR}/lib/ffx_backend_vk_x64.lib")
+    endif()
 else()
     # Link precompiled FFX libraries from lib directory
     if(EXISTS "${CMAKE_SOURCE_DIR}/lib/ffx_backend_vk_x64.lib")
@@ -1115,7 +1150,7 @@ if(FRAMEGEN_USE_DETOURS)
     target_link_libraries(framegen_interceptor PRIVATE detours)
 endif()
 target_compile_options(framegen_interceptor PRIVATE
-    /WX-           # Warnings not treated as errors
+    /WX            # Warnings are errors (same gate as the main targets)
     /utf-8         # UTF-8 source and execution charset
 )
 set_target_properties(framegen_interceptor PROPERTIES

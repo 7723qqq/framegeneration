@@ -150,7 +150,9 @@ bool FSR4VulkanAdapter::dispatch(VkCommandBuffer commandList,
                                   float frameTimeDelta, float preExposure,
                                   bool reset, float cameraNear, float cameraFar,
                                   float cameraFovAngleVertical, float viewSpaceToMetersFactor,
-                                  uint32_t flags) {
+                                  uint32_t flags, uint32_t frameIndex,
+                                  const float* cameraPosition, const float* cameraUp,
+                                  const float* cameraRight, const float* cameraForward) {
     if (!initialized) {
         FSR4_LOG_ERROR("Not initialized");
         return false;
@@ -172,7 +174,17 @@ bool FSR4VulkanAdapter::dispatch(VkCommandBuffer commandList,
             params.colorImage = colorImage;
             params.depthImage = depthImage;
             params.motionVectorImage = motionVectorImage;
+            params.exposureImage = exposureImage;
+            params.reactiveMaskImage = reactiveImage;
+            params.transparencyMaskImage = transparencyImage;
             params.outputImage = outputImage;
+            params.colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+            params.depthFormat = VK_FORMAT_D32_SFLOAT;
+            params.motionVectorFormat = VK_FORMAT_R16G16_SFLOAT;
+            params.exposureFormat = VK_FORMAT_R32_SFLOAT;
+            params.reactiveMaskFormat = VK_FORMAT_R8_UNORM;
+            params.transparencyMaskFormat = VK_FORMAT_R8_UNORM;
+            params.outputFormat = VK_FORMAT_R8G8B8A8_UNORM;
             
             // Populate internal resources for history, MLSR, etc.
             params.historyImage = customBackend->internalResources.historyImage;
@@ -191,11 +203,22 @@ bool FSR4VulkanAdapter::dispatch(VkCommandBuffer commandList,
             params.enableSharpening = enableSharpening;
             params.sharpness = sharpness;
             params.frameTimeDelta = frameTimeDelta;
+            params.preExposure = preExposure;
             params.reset = reset;
+            params.frameIndex = frameIndex;
             params.cameraNear = cameraNear;
             params.cameraFar = cameraFar;
             params.cameraFovVertical = cameraFovAngleVertical;
             params.viewSpaceToMetersFactor = viewSpaceToMetersFactor;
+            if (cameraPosition == nullptr || cameraUp == nullptr
+                    || cameraRight == nullptr || cameraForward == nullptr) {
+                FSR4_LOG_ERROR("Null camera transform");
+                return false;
+            }
+            memcpy(params.cameraPosition, cameraPosition, sizeof(params.cameraPosition));
+            memcpy(params.cameraUp, cameraUp, sizeof(params.cameraUp));
+            memcpy(params.cameraRight, cameraRight, sizeof(params.cameraRight));
+            memcpy(params.cameraForward, cameraForward, sizeof(params.cameraForward));
             params.flags = static_cast<fsr4::Flags>(flags);
             
             return customBackend->dispatcher->dispatch(params);

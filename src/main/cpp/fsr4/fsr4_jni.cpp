@@ -3,6 +3,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <mutex>
+#ifdef FSR4_VULKAN_BACKEND
+#include "../fsr3_zerocopy_impl.h"
+#endif
 #include "fsr4_context.h"
 
 #ifdef FSR4_VULKAN_BACKEND
@@ -16,13 +19,107 @@
 #define LOG_ERROR(fmt, ...) printf("[FSR4 JNI ERROR] " fmt "\n", ##__VA_ARGS__)
 #define LOG_INFO(fmt, ...) printf("[FSR4 JNI INFO] " fmt "\n", ##__VA_ARGS__)
 
-static fsr4::FSR4Context* g_fsr4Context = nullptr;
+static fsr4::FSR4Context* g_legacyFsr4Context = nullptr;
 static fsr4::FSR4Context* g_fsr4VulkanContext = nullptr;
 static std::mutex g_fsr4Mutex;
 
 #ifdef FSR4_VULKAN_BACKEND
 static std::unique_ptr<fsr4::vulkan::VulkanBackendImpl> g_vulkanBackend;
 static std::unique_ptr<fsr4::vulkan::FSRInferenceProfiler> g_inferenceProfiler;
+#endif
+
+namespace fsr4 {
+bool DispatchIntegratedVulkanContext(const DispatchParams& params) {
+#ifdef FSR4_VULKAN_BACKEND
+    std::lock_guard<std::mutex> lock(g_fsr4Mutex);
+    if (g_fsr4VulkanContext == nullptr) {
+        LOG_ERROR("[DispatchIntegratedVulkanContext] FSR4 context is not initialized");
+        return false;
+    }
+    return g_fsr4VulkanContext->dispatch(params);
+#else
+    (void)params;
+    return false;
+#endif
+}
+}
+
+#ifdef FSR4_VULKAN_BACKEND
+static bool InitializeIntegratedFSR4(uint32_t renderWidth, uint32_t renderHeight,
+        uint32_t displayWidth, uint32_t displayHeight) {
+    std::lock_guard<std::mutex> lock(g_fsr4Mutex);
+    if (g_fsr4VulkanContext != nullptr && g_vulkanBackend != nullptr) {
+        return true;
+    }
+
+    auto& resources = framegen::zerocopy::GetZeroCopyResources();
+    if (!resources.initialized || resources.device == VK_NULL_HANDLE
+            || resources.physicalDevice == VK_NULL_HANDLE || resources.queue == VK_NULL_HANDLE
+            || resources.commandPool == VK_NULL_HANDLE) {
+        LOG_ERROR("[InitializeIntegratedFSR4] Zero-copy Vulkan resources are not ready");
+        return false;
+    }
+
+    if (g_fsr4VulkanContext != nullptr) {
+        fsr4::FSR4Factory::destroyContext(g_fsr4VulkanContext);
+        g_fsr4VulkanContext = nullptr;
+    }
+    if (g_vulkanBackend != nullptr) {
+        g_vulkanBackend->shutdown();
+        g_vulkanBackend.reset();
+    }
+
+    g_vulkanBackend = std::make_unique<fsr4::vulkan::VulkanBackendImpl>();
+    if (!g_vulkanBackend->initializeRaw(resources.device, resources.physicalDevice,
+            resources.queue, resources.queueFamilyIndex, resources.commandPool)) {
+        LOG_ERROR("[InitializeIntegratedFSR4] Vulkan backend initialization failed");
+        g_vulkanBackend.reset();
+        return false;
+    }
+    if (!g_vulkanBackend->loadShaders(g_vulkanBackend->useFP8Model, 1)
+            || !g_vulkanBackend->createPipelines()
+            || g_vulkanBackend->m_mlSrPipeline == VK_NULL_HANDLE) {
+        LOG_ERROR("[InitializeIntegratedFSR4] FSR4 shader/pipeline initialization failed");
+        g_vulkanBackend->shutdown();
+        g_vulkanBackend.reset();
+        return false;
+    }
+
+    fsr4::CreateParams params = {};
+    params.maxRenderWidth = renderWidth;
+    params.maxRenderHeight = renderHeight;
+    params.displayWidth = displayWidth;
+    params.displayHeight = displayHeight;
+    params.vkDevice = resources.device;
+    params.vkPhysicalDevice = resources.physicalDevice;
+    params.vkQueue = resources.queue;
+    params.vkQueueFamilyIndex = resources.queueFamilyIndex;
+    params.vkCommandPool = resources.commandPool;
+    params.vkBackend = g_vulkanBackend.get();
+    g_fsr4VulkanContext = fsr4::FSR4Factory::createContext(params);
+    if (g_fsr4VulkanContext == nullptr) {
+        LOG_ERROR("[InitializeIntegratedFSR4] FSR4 context creation failed");
+        g_vulkanBackend->shutdown();
+        g_vulkanBackend.reset();
+        return false;
+    }
+    LOG_INFO("[InitializeIntegratedFSR4] FSR4 zero-copy context ready: %ux%u -> %ux%u",
+             renderWidth, renderHeight, displayWidth, displayHeight);
+    return true;
+}
+
+static bool CleanupIntegratedFSR4() {
+    std::lock_guard<std::mutex> lock(g_fsr4Mutex);
+    if (g_fsr4VulkanContext != nullptr) {
+        fsr4::FSR4Factory::destroyContext(g_fsr4VulkanContext);
+        g_fsr4VulkanContext = nullptr;
+    }
+    if (g_vulkanBackend != nullptr) {
+        g_vulkanBackend->shutdown();
+        g_vulkanBackend.reset();
+    }
+    return g_fsr4VulkanContext == nullptr && g_vulkanBackend == nullptr;
+}
 #endif
 
 extern "C" {
@@ -69,8 +166,8 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr4_FSR4Context_nativeDestroyCo
     if (contextPtr == 0) return;
 
     fsr4::FSR4Context* context = reinterpret_cast<fsr4::FSR4Context*>(contextPtr);
-    if (context == g_fsr4Context) {
-        g_fsr4Context = nullptr;
+    if (context == g_legacyFsr4Context) {
+        g_legacyFsr4Context = nullptr;
     }
     if (context == g_fsr4VulkanContext) {
         g_fsr4VulkanContext = nullptr;
@@ -451,6 +548,72 @@ JNIEXPORT jint JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeDetectHard
 
     fsr4::vulkan::FSRHardwareInfo info = fsr4::vulkan::detectFSR4Support(physicalDevice);
     return static_cast<jint>(info.tier);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeInitializeFSR4ZeroCopy(
+    JNIEnv* env, jclass clazz, jint renderWidth, jint renderHeight,
+    jint displayWidth, jint displayHeight) {
+    (void)clazz;
+    if (!env || env->ExceptionCheck()) return JNI_FALSE;
+    if (renderWidth <= 0 || renderHeight <= 0 || displayWidth <= 0 || displayHeight <= 0) {
+        LOG_ERROR("[nativeInitializeFSR4ZeroCopy] Invalid dimensions");
+        return JNI_FALSE;
+    }
+    bool result = InitializeIntegratedFSR4(
+        static_cast<uint32_t>(renderWidth), static_cast<uint32_t>(renderHeight),
+        static_cast<uint32_t>(displayWidth), static_cast<uint32_t>(displayHeight));
+    return env->ExceptionCheck() ? JNI_FALSE : (result ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCleanupFSR4ZeroCopy(
+    JNIEnv* env, jclass clazz) {
+    (void)clazz;
+    if (!env || env->ExceptionCheck()) return JNI_FALSE;
+    bool result = CleanupIntegratedFSR4();
+    return env->ExceptionCheck() ? JNI_FALSE : (result ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_dispatchFSR4ZeroCopy(
+    JNIEnv* env, jclass clazz,
+    jlong colorTex, jlong depthTex, jlong motionTex, jlong reactiveTex,
+    jlong transparencyTex, jlong outputTex, jint reactiveGlTexture,
+    jint transparencyGlTexture, jfloat jitterX, jfloat jitterY,
+    jfloat motionScaleX, jfloat motionScaleY, jfloat sharpness,
+    jfloat deltaTimeMs, jboolean reset, jfloat preExposure,
+    jfloat cameraNear, jfloat cameraFar, jfloat cameraFovRadians,
+    jlong frameIndex) {
+    (void)clazz;
+    if (!env || env->ExceptionCheck()) return JNI_FALSE;
+    if (colorTex == 0 || depthTex == 0 || motionTex == 0 || reactiveTex == 0
+            || transparencyTex == 0 || outputTex == 0 || motionScaleX == 0.0f
+            || motionScaleY == 0.0f || deltaTimeMs < 0.0f || preExposure <= 0.0f
+            || cameraNear <= 0.0f || cameraFar <= cameraNear
+            || cameraFovRadians <= 0.0f || cameraFovRadians >= 3.14159265358979323846f
+            || frameIndex < 0) {
+        LOG_ERROR("[dispatchFSR4ZeroCopy] Invalid frame description");
+        return JNI_FALSE;
+    }
+
+    auto& resources = framegen::zerocopy::GetZeroCopyResources();
+    auto toVkImage = [](jlong handle) {
+        return reinterpret_cast<VkImage>(static_cast<uintptr_t>(handle));
+    };
+    framegen::zerocopy::FSR4ZeroCopyDispatch fsr4Dispatch = {};
+    fsr4Dispatch.frameIndex = static_cast<uint32_t>(frameIndex);
+    fsr4Dispatch.preExposure = preExposure;
+    fsr4Dispatch.motionVectorScaleX = motionScaleX;
+    fsr4Dispatch.motionVectorScaleY = motionScaleY;
+    bool result = framegen::zerocopy::ExecuteZeroCopyFSRPipelineEx(
+        static_cast<GLuint>(colorTex), static_cast<GLuint>(outputTex),
+        resources.inputVkImage, resources.outputVkImage,
+        resources.renderWidth, resources.renderHeight,
+        resources.displayWidth, resources.displayHeight,
+        jitterX, jitterY, deltaTimeMs, sharpness, reset == JNI_TRUE,
+        toVkImage(depthTex), toVkImage(motionTex), toVkImage(reactiveTex),
+        toVkImage(transparencyTex), static_cast<GLuint>(reactiveGlTexture),
+        static_cast<GLuint>(transparencyGlTexture), cameraNear, cameraFar,
+        cameraFovRadians, VK_NULL_HANDLE, VK_NULL_HANDLE, &fsr4Dispatch);
+    return env->ExceptionCheck() ? JNI_FALSE : (result ? JNI_TRUE : JNI_FALSE);
 }
 
 #endif

@@ -39,10 +39,10 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_destroyVulkanSha
     auto it = g_vkSharedImages.find(static_cast<uint64_t>(image));
     if (it != g_vkSharedImages.end()) {
         VulkanSharedImageInfo& info = it->second;
-        LOGD("[destroyVulkanSharedImage] Destroying image: 0x%llX (tracked), memory: 0x%llX, size: %u",
-              (unsigned long long)image, 
+        LOGD("[destroyVulkanSharedImage] Destroying image: 0x%llX (tracked), memory: 0x%llX, size: %llu",
+              (unsigned long long)image,
               (unsigned long long)info.deviceMemory,
-              info.memorySize);
+              (unsigned long long)info.memorySize);
         
         if (fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice() != VK_NULL_HANDLE && vkImage != VK_NULL_HANDLE) {
             vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), vkImage, nullptr);
@@ -52,8 +52,8 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_destroyVulkanSha
 
         if (fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice() != VK_NULL_HANDLE && info.deviceMemory != VK_NULL_HANDLE) {
             vkFreeMemory(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), info.deviceMemory, nullptr);
-            LOGI("[destroyVulkanSharedImage] Memory freed: 0x%llX (size: %u bytes)",
-                  (unsigned long long)info.deviceMemory, info.memorySize);
+            LOGI("[destroyVulkanSharedImage] Memory freed: 0x%llX (size: %llu bytes)",
+                  (unsigned long long)info.deviceMemory, (unsigned long long)info.memorySize);
         } else if (info.deviceMemory == VK_NULL_HANDLE && info.memorySize > 0) {
             LOGW("[destroyVulkanSharedImage] Tracked image has no deviceMemory, possible external memory management");
         }
@@ -78,6 +78,12 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_destroyVulkanSha
         }
 #endif
 
+        if (info.glMemoryObject != 0 && FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT) {
+            FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT(1, &info.glMemoryObject);
+        }
+        if (info.glTexture != 0) {
+            glDeleteTextures(1, &info.glTexture);
+        }
         g_vkSharedImages.erase(it);
     } else {
         LOGD("[destroyVulkanSharedImage] Destroying untracked image: 0x%llX (no memory info available)", 
@@ -174,13 +180,15 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_recreateSwapChai
     vkGetPhysicalDeviceSurfacePresentModesKHR(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getPhysicalDevice(), fsr3::FSR3ContextManager::getInstance().getSwapchainStateManager().getSurface(), &presentModeCount, presentModes.data());
 
     VkPresentModeKHR selectedPresentMode = VK_PRESENT_MODE_FIFO_KHR;
-    for (const auto& mode : presentModes) {
-        if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
-            selectedPresentMode = mode;
-            break;
-        }
-        if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
-            selectedPresentMode = mode;
+    if (!g_vsyncEnabled.load()) {
+        for (const auto& mode : presentModes) {
+            if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                selectedPresentMode = mode;
+                break;
+            }
+            if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+                selectedPresentMode = mode;
+            }
         }
     }
 
@@ -225,6 +233,10 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_recreateSwapChai
     }
 
     SetSwapchain(swapchain);
+    SetSwapchainFormat(selectedFormat.format);
+    SetSwapchainExtent(swapExtent);
+    g_swapchainFormat = selectedFormat.format;
+    g_swapchainExtent = swapExtent;
 
     LOGI("[recreateSwapChain] SwapChain recreated: %dx%d, format=%d, presentMode=%d",
          swapExtent.width, swapExtent.height, selectedFormat.format, selectedPresentMode);
@@ -595,7 +607,7 @@ JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_createVulkanSha
     VulkanSharedImageInfo info = {};
     info.vkImageId = imageHandle;
     info.deviceMemory = deviceMemory;
-    info.memorySize = static_cast<uint32_t>(memReqs.size);
+    info.memorySize = memReqs.size;
     info.width = static_cast<uint32_t>(width);
     info.height = static_cast<uint32_t>(height);
     info.format = static_cast<VkFormat>(format);

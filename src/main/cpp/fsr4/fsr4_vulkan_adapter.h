@@ -56,7 +56,9 @@ struct FSR4VulkanAdapter {
                   float frameTimeDelta, float preExposure,
                   bool reset, float cameraNear, float cameraFar,
                   float cameraFovAngleVertical, float viewSpaceToMetersFactor,
-                  uint32_t flags);
+                  uint32_t flags, uint32_t frameIndex,
+                  const float* cameraPosition, const float* cameraUp,
+                  const float* cameraRight, const float* cameraForward);
 
     bool isInitialized() const { return initialized; }
 };

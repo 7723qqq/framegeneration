@@ -82,6 +82,31 @@ private:
     VkFence fence_ = VK_NULL_HANDLE;
 };
 
+inline VkResult WaitQueueIdleWithTimeout(
+    VkDevice device,
+    VkQueue queue,
+    uint64_t timeout_ns = kDefaultFenceTimeoutNs
+) {
+    if (device == VK_NULL_HANDLE || queue == VK_NULL_HANDLE) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    VkFenceCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    VkFence fence = VK_NULL_HANDLE;
+    VkResult result = vkCreateFence(device, &info, nullptr, &fence);
+    if (result != VK_SUCCESS) {
+        return result;
+    }
+
+    result = vkQueueSubmit(queue, 0, nullptr, fence);
+    if (result == VK_SUCCESS) {
+        result = WaitFenceWithTimeout(device, fence, timeout_ns);
+    }
+    vkDestroyFence(device, fence, nullptr);
+    return result;
+}
+
 inline VkResult SubmitAndWait(VkQueue queue, VkDevice device,
                                const VkSubmitInfo& submit_info,
                                VkFence fence,

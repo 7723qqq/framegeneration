@@ -5,11 +5,11 @@ import org.apache.logging.log4j.Logger;
 import com.framegeneration.command.FSR3Commands;
 import com.framegeneration.config.FSR3Config;
 import com.framegeneration.config.FSR3Constants;
-import com.framegeneration.fsr.FSRUnifiedManager;
 import com.framegeneration.fsr3.FSR3FileIntegrityChecker;
 import com.framegeneration.fsr3.FSR3FileIntegrityChecker.IntegrityReport;
 import com.framegeneration.fsr3.FSR3Manager;
 import com.framegeneration.fsr3.FSR3Native;
+import com.framegeneration.fsr3.FSR3CameraJitter;
 import com.framegeneration.gpu.GPUProfileCommands;
 import com.framegeneration.gpu.GPUProfileManager;
 import com.framegeneration.input.FSR3HotkeyManager;
@@ -18,6 +18,8 @@ import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityTeleportEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModLoadingContext;
@@ -26,6 +28,8 @@ import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLLoadCompleteEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+import com.mojang.blaze3d.systems.RenderSystem;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Main entry point for the FSR3 Frame Generation mod.
@@ -50,6 +54,8 @@ public class FSR3Mod {
     // Thread constraint: only accessed on the client tick event thread (main render loop).
     // No synchronization needed as long as all reads/writes remain in onClientTick().
     private static int initRetryCount = 0;
+    private static final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
+    private static final AtomicBoolean renderThreadCleanupComplete = new AtomicBoolean(false);
 
     public FSR3Mod() {
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
@@ -136,15 +142,13 @@ public class FSR3Mod {
             LOGGER.info("FSR3 Native library loaded successfully");
             LOGGER.info("Backend: {}", FSR3Native.getBackendName());
 
-            // P1-01 Fix: Extract SPIR-V shaders from JAR and tell native code where to find them.
-            ShaderResourceExtractor.extractAndSetShaderPath();
-
-            try {
-                FSRUnifiedManager unifiedMgr = FSRUnifiedManager.getInstance();
-                LOGGER.info("FSRUnifiedManager registered as unified FSR backend (FSR1/2/3/4)");
-            } catch (Exception e) {
-                LOGGER.warn("FSRUnifiedManager registration deferred: {}", e.getMessage());
+            String shaderPath = ShaderResourceExtractor.extractAndSetShaderPath();
+            if (shaderPath == null) {
+                FSR3Manager.setNativeLibraryLoaded(false);
+                LOGGER.error("FSR disabled because the required SPIR-V resource set is incomplete");
+                return;
             }
+
         } else {
             FSR3Manager.setNativeLibraryLoaded(false);
             LOGGER.error("========================================");
@@ -176,7 +180,21 @@ public class FSR3Mod {
     }
 
     private void onShutdown() {
-        LOGGER.info("FSR3 Mod shutting down, performing cleanup...");
+        shutdownRequested.set(true);
+        LOGGER.info("FSR3 Mod JVM shutdown signaled; GL/native cleanup is deferred to the render-thread close path");
+    }
+
+    public static boolean isShutdownRequested() {
+        return shutdownRequested.get();
+    }
+
+    public static void cleanupOnRenderThread() {
+        if (!RenderSystem.isOnRenderThread()) {
+            throw new IllegalStateException("FSR3 cleanup requires the render thread");
+        }
+        if (!renderThreadCleanupComplete.compareAndSet(false, true)) {
+            return;
+        }
         cleanup();
     }
 
@@ -210,13 +228,34 @@ public class FSR3Mod {
     }
 
     @SubscribeEvent
+    public void onChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() == net.minecraft.client.Minecraft.getInstance().player) {
+            FSR3CameraJitter.requestHistoryReset();
+        }
+    }
+
+    @SubscribeEvent
+    public void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() == net.minecraft.client.Minecraft.getInstance().player) {
+            FSR3CameraJitter.requestHistoryReset();
+        }
+    }
+
+    @SubscribeEvent
+    public void onTeleport(EntityTeleportEvent event) {
+        if (event.getEntity() == net.minecraft.client.Minecraft.getInstance().player) {
+            FSR3CameraJitter.requestHistoryReset();
+        }
+    }
+
+    @SubscribeEvent
     public void onRegisterCommands(RegisterCommandsEvent event) {
         LOGGER.info("Registering FSR3 commands");
         FSR3Commands.register(event.getDispatcher());
         GPUProfileCommands.register(event.getDispatcher());
     }
 
-    private void cleanup() {
+    private static void cleanup() {
         if (gpuInitialized) {
             try {
                 GPUProfileManager.getInstance().cleanup();
@@ -225,15 +264,6 @@ public class FSR3Mod {
                 LOGGER.error("Failed to cleanup GPU Profile Manager: {}", e.getMessage(), e);
             }
             gpuInitialized = false;
-        }
-        try {
-            FSRUnifiedManager unifiedMgr = FSRUnifiedManager.getInstance();
-            if (unifiedMgr.isInitialized()) {
-                unifiedMgr.cleanup();
-                LOGGER.info("FSRUnifiedManager cleanup completed");
-            }
-        } catch (Exception e) {
-            LOGGER.warn("FSRUnifiedManager cleanup skipped: {}", e.getMessage());
         }
         try {
             FSR3Native.shutdownAll();

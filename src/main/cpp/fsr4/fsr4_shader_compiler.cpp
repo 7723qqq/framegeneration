@@ -2,6 +2,7 @@
 #include "fsr4_vulkan_backend.h"
 #include "fsr4_log.h"
 #include "../glslang_compiler.h"
+#include "../fsr3_vulkan_utils.h"
 
 #include <fstream>
 #include <cstring>
@@ -69,60 +70,16 @@ VkShaderModule ShaderCompiler::loadShaderFromFile(const char* filePath) {
         FSR4_LOG_ERROR("[FSR4 Shader] Compiler not initialized");
         return VK_NULL_HANDLE;
     }
-
-    // Try multiple path prefixes
-    const char* pathPrefixes[] = {
-        "",
-        "bin/main/",
-        "../bin/main/",
-        "shaders/spirv/",
-        "bin/main/shaders/spirv/",
-    };
-
-    std::string fullPath;
-    std::ifstream file;
-
-    for (const char* prefix : pathPrefixes) {
-        fullPath = std::string(prefix) + filePath;
-        file.open(fullPath, std::ios::ate | std::ios::binary);
-        if (file.is_open()) {
-            FSR4_LOG_INFO("[FSR4 Shader] Found shader at: %s", fullPath.c_str());
-            break;
-        }
-        file.close();
-    }
-
-    if (!file.is_open()) {
-        FSR4_LOG_ERROR("[FSR4 Shader] Failed to open shader file: %s", filePath);
+    if (filePath == nullptr) {
+        FSR4_LOG_ERROR("[FSR4 Shader] Null shader path");
         return VK_NULL_HANDLE;
     }
 
-    // Get file size
-    size_t fileSize = static_cast<size_t>(file.tellg());
-    if (fileSize == 0) {
-        FSR4_LOG_ERROR("[FSR4 Shader] Shader file is empty: %s", fullPath.c_str());
+    std::vector<uint32_t> spvData = fsr3::vulkan_utils::LoadSPIRVFile(filePath);
+    if (spvData.empty()) {
+        FSR4_LOG_ERROR("[FSR4 Shader] Failed to load required SPIR-V: %s", filePath);
         return VK_NULL_HANDLE;
     }
-
-    // Check SPIR-V magic number
-    file.seekg(0, std::ios::beg);
-    uint32_t magicNumber = 0;
-    file.read(reinterpret_cast<char*>(&magicNumber), sizeof(magicNumber));
-
-    if (magicNumber != 0x07230203) {
-        FSR4_LOG_ERROR("[FSR4 Shader] Invalid SPIR-V magic: 0x%08X (expected 0x07230203)", magicNumber);
-        FSR4_LOG_ERROR("[FSR4 Shader] File is not valid SPIR-V: %s", fullPath.c_str());
-        return VK_NULL_HANDLE;
-    }
-
-    // Read the entire file
-    file.seekg(0, std::ios::beg);
-    std::vector<uint32_t> spvData(fileSize / sizeof(uint32_t) + 1);
-    file.read(reinterpret_cast<char*>(spvData.data()), static_cast<std::streamsize>(fileSize));
-    file.close();
-
-    FSR4_LOG_INFO("[FSR4 Shader] Loading SPIR-V: %s (%zu bytes)", fullPath.c_str(), fileSize);
-
     return loadShaderFromMemory(spvData.data(), spvData.size() * sizeof(uint32_t));
 }
 
@@ -256,14 +213,10 @@ bool ShaderManager::initialize(VulkanBackendImpl* backend) {
         return false;
     }
 
-    // Set default shader directory - try multiple common locations
-    // Primary path for bundled resources (relative to working directory)
-    shaderCompiler_.setShaderDirectory("bin/main/shaders/spirv/");
+    // All backends resolve this same logical root through LoadSPIRVFile.
+    shaderCompiler_.setShaderDirectory("shaders/spirv/");
 
-    // Set HLSL source directory (for on-demand compilation fallback)
-    // The SDK HLSL source path for FSR4 shaders
-    shaderCompiler_.setHLSLSourceDirectory(
-        "amdsdk/FidelityFX-SDK-FSR4-SOURCE-CODE/Kits/FidelityFX/upscalers/fsr4/internal/shaders/");
+    // No FSR4 HLSL source SDK is bundled; runtime shaders come from packaged SPIR-V.
 
     initialized_ = true;
     FSR4_LOG_INFO("[FSR4 ShaderManager] Shader manager initialized");

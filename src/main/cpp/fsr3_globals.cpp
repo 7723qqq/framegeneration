@@ -49,7 +49,8 @@ std::atomic<bool> g_depthInverted = true;
 
 std::atomic<float> g_cameraNear = fsr3::constants::DEFAULT_NEAR_PLANE;
 std::atomic<float> g_cameraFar = fsr3::constants::DEFAULT_FAR_PLANE;
-std::atomic<float> g_cameraFov = fsr3::constants::DEFAULT_FOV;
+// Zero means "not supplied"; formal dispatch carries vertical FOV radians explicitly.
+std::atomic<float> g_cameraFov = 0.0f;
 std::atomic<bool> g_depthInfinite = true;
 
 std::atomic<float> g_frameTimeDelta = fsr3::constants::DEFAULT_DELTA_TIME;

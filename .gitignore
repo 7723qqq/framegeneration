@@ -86,6 +86,12 @@ src/main/cpp/dist_native/
 src/main/resources/native/windows/x64/*.dll
 src/main/resources/native/windows/x64/*.so
 src/main/resources/native/windows/x64/*.dylib
+# Canonical prebuilt inputs for -PskipNative=true; all other DLLs here stay ignored.
+!src/main/resources/native/windows/x64/fsr_native.dll
+!src/main/resources/native/windows/x64/amd_fidelityfx_*.dll
+!src/main/resources/native/windows/x64/amd_acs_x64.dll
+!src/main/resources/native/windows/x64/amd_ags_x64.dll
+!src/main/resources/native/windows/x64/nvngx_dlss.dll
 native/windows/
 
 # Binary assets (large files to avoid bloating git history)
@@ -138,3 +144,9 @@ backups/
 # Broken git database kept for post-mortem (see AGENTS.md tech debt)
 .git.broken-orig/
 .git.broken-backup/
+
+# Local build/probe scratch (machine-specific)
+.probe/
+build_verify_*/
+.native_build.ps1
+src/test/java/NativeVulkanProbe.java

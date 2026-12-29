@@ -304,8 +304,8 @@ bool RadianceCacheInitialize(VulkanBackendImpl* backend,
 
     for (uint32_t i = 0; i < RADIANCE_CACHE_CASCADE_COUNT; i++) {
         s_radianceCache.cascades[i].resolution = baseResolution >> i;
-        s_radianceCache.cascades[i].worldSize = baseWorldSize * exp2(i);
-        s_radianceCache.cascades[i].bias = 0.001f * exp2(i);
+        s_radianceCache.cascades[i].worldSize = baseWorldSize * exp2f(static_cast<float>(i));
+        s_radianceCache.cascades[i].bias = 0.001f * exp2f(static_cast<float>(i));
     }
 
     if (!CreateRadianceCachePipelines()) {

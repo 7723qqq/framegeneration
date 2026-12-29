@@ -71,13 +71,33 @@ mixin {
     debug.exportFilter = project.hasProperty('mixinDebug') ? '.*' : ''
 }
 
+def nativeBuildInfoSourceDir = file("$buildDir/generated/sources/nativeBuildInfo")
+def shaderManifestSourceDir = file("$buildDir/generated/sources/shaderManifest")
+def shaderManifestResourceDir = file("$buildDir/generated/resources/shaderManifest")
+def requiredShaderResources = [
+    'depth_linearize.spv',
+    'fsr1_easu.spv', 'fsr1_easu_complete.spv', 'fsr1_rcas.spv', 'fsr1_rcas_complete.spv',
+    'fsr2_accumulate.spv', 'fsr2_temporal_accumulate.spv',
+    'fsr3_debug_visualization.spv', 'fsr3_easu.spv', 'fsr3_fcpg.spv',
+    'fsr3_frame_generation.spv', 'fsr3_frame_interpolation.spv',
+    'fsr3_fullscreen.spv', 'fsr3_fullscreen.vert.spv',
+    'fsr3_motion_vector.spv', 'fsr3_motion_vector_visualization.spv',
+    'fsr3_optical_flow_advanced.spv', 'fsr3_optical_flow_compute.spv',
+    'fsr3_rcas.spv', 'fsr3_reactive_mask.spv', 'fsr3_spd.spv',
+    'fsr3_temporal_accumulate.spv', 'fsr3_ui_composite.spv', 'fsr3_upscale.spv',
+    'fsr3_vertex_motion.spv', 'fsr4_ai_upscale.spv',
+    'motion_vector.spv', 'motion_vector_compute_complete.spv',
+    'motion_vector_fragment.spv', 'motion_vector_generate.spv', 'motion_vector_vertex.spv',
+    'reactive_mask_detect.spv'
+]
+
 sourceSets {
     main {
         java {
-            srcDirs = ['src/main/java']
+            srcDirs = ['src/main/java', nativeBuildInfoSourceDir, shaderManifestSourceDir]
         }
         resources {
-            srcDirs = ['src/main/resources']
+            srcDirs = ['src/main/resources', shaderManifestResourceDir]
         }
     }
     test {
@@ -90,6 +110,55 @@ sourceSets {
     }
 }
 
+tasks.register('generateShaderResourceManifest') {
+    group 'build'
+    description 'Validate canonical SPIR-V resources and generate the Java/runtime manifest'
+
+    def shaderDir = file('src/main/resources/shaders/spirv')
+    def requiredFiles = requiredShaderResources.collect { new File(shaderDir, it) }
+    inputs.files(requiredFiles)
+    def javaOutput = file("${shaderManifestSourceDir}/com/framegeneration/generated/ShaderResourceManifest.java")
+    def resourceOutput = file("${shaderManifestResourceDir}/META-INF/framegeneration-shaders.txt")
+    outputs.files(javaOutput, resourceOutput)
+
+    doLast {
+        def actualNames = fileTree(shaderDir).files.findAll { it.name.endsWith('.spv') }*.name as Set
+        def requiredNames = requiredShaderResources as Set
+        if (actualNames != requiredNames) {
+            def missing = requiredNames - actualNames
+            def undeclared = actualNames - requiredNames
+            throw new GradleException("Shader manifest mismatch; missing=${missing.sort()}, undeclared=${undeclared.sort()}")
+        }
+
+        requiredFiles.each { shader ->
+            byte[] data = shader.readBytes()
+            if (data.length < 4 || data[0] != 3 || data[1] != 2 || data[2] != 35 || data[3] != 7) {
+                throw new GradleException("Invalid SPIR-V header: ${shader}")
+            }
+        }
+
+        javaOutput.parentFile.mkdirs()
+        javaOutput.setText("""package com.framegeneration.generated;
+
+/** Generated from build.gradle by generateShaderResourceManifest. */
+public final class ShaderResourceManifest {
+    public static final String RESOURCE_ROOT = "/shaders/spirv/";
+    public static final String[] REQUIRED_SHADERS = {
+${requiredShaderResources.collect { "        \"${it}\"" }.join(',\n')}
+    };
+
+    private ShaderResourceManifest() {
+    }
+}
+""", 'UTF-8')
+        resourceOutput.parentFile.mkdirs()
+        resourceOutput.setText(requiredShaderResources.join('\n') + '\n', 'UTF-8')
+    }
+}
+
+compileJava.dependsOn generateShaderResourceManifest
+processResources.dependsOn generateShaderResourceManifest
+
 repositories {
     mavenCentral()
     maven { url = 'https://maven.minecraftforge.net/' }
@@ -98,7 +167,10 @@ repositories {
 dependencies {
     minecraft 'net.minecraftforge:forge:' + project.minecraft_version + '-' + project.forge_version
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    annotationProcessor 'io.github.llamalad7:mixinextras-common:0.4.1'
     implementation 'org.spongepowered:mixin:0.8.5'
+    implementation 'io.github.llamalad7:mixinextras-common:0.4.1'
+    jarJar 'io.github.llamalad7:mixinextras-forge:[0.4.1,0.5.0)'
 
     // Error Prone - compile-time static analysis for common Java mistakes
     // Guava forced to 33.4.0 via resolution strategy for compatibility
@@ -113,18 +185,18 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter-params:5.9.2'
 }
 
+tasks.named('jarJar') {
+    enabled = true
+}
+
 test {
     useJUnitPlatform()
     testLogging {
         events "passed", "skipped", "failed"
         showStandardStreams = true
     }
-    doFirst {
-        def nativeDir = file("${projectDir}/src/main/cpp/dist_native")
-        if (nativeDir.exists()) {
-            jvmArgs "-Djava.library.path=${nativeDir.absolutePath}"
-        }
-    }
+    // Java unit tests must not initialize GPU/native state; native smoke tests are separate tools.
+    jvmArgs '-Dframegeneration.native.disable=true'
 }
 
 publishing {
@@ -154,11 +226,8 @@ afterEvaluate {
             enabled = false
         }
 
-        // 原生库构建为可选依赖：有预编译 DLL 时可跳过
-        // 使用 -PskipNative=true 跳过原生构建
-        if (!project.hasProperty('skipNative')) {
-            dependsOn buildNative
-        }
+        // 构建信息始终由实际打包的 DLL 生成；skipNative 仅选择预编译输入。
+        dependsOn generateNativeBuildInfo
 
         doFirst {
             // 检查 CMake 是否可用
@@ -179,9 +248,6 @@ afterEvaluate {
 }
 
 tasks.withType(Jar) {
-    from('src/main/resources') {
-        include '**/*'
-    }
     duplicatesStrategy = 'exclude'
 
     manifest {
@@ -193,60 +259,6 @@ tasks.withType(Jar) {
             'Implementation-Vendor': 'FSR3 Team',
             'MixinConfigs': 'mixins.framegeneration.json'
         )
-    }
-}
-
-// 原生库复制任务 - 统一使用 native 目录
-tasks.register('copyNativeLibs', Copy) {
-    group 'build'
-    description 'Copy native libraries to resources'
-
-    // 从 CMake 构建目录复制（主要目录）
-    from('src/main/cpp/dist_native') {
-        include '*.dll'
-        include '*.so'
-        include '*.dylib'
-    }
-    // 备用目录
-    from('src/main/cpp/build/Release') {
-        include '*.dll'
-        include '*.so'
-        include '*.dylib'
-    }
-    into 'src/main/resources/native/windows/x64'
-
-    // 如果源目录存在就执行
-    onlyIf {
-        file('src/main/cpp/dist_native').exists() || file('src/main/cpp/build/Release').exists()
-    }
-}
-
-// 复制AMD依赖库任务 - 统一使用native目录
-tasks.register('copyAMDLibs', Copy) {
-    group 'build'
-    description 'Copy AMD FidelityFX libraries to resources'
-
-    from('src/main/native/lib') {
-        include '*.dll'
-        include '*.so'
-        include '*.dylib'
-    }
-    into 'src/main/resources/native/windows/x64'
-
-    onlyIf {
-        file('src/main/native/lib').exists()
-    }
-}
-
-// 构建前确保资源目录存在 - 统一使用native目录
-tasks.register('createResourcesDirs') {
-    group 'build'
-    description 'Create resources directories'
-
-    doLast {
-        file('src/main/resources/native/windows/x64').mkdirs()
-        file('src/main/resources/native/linux/x64').mkdirs()
-        file('src/main/resources/native/macos').mkdirs()
     }
 }
 
@@ -278,7 +290,8 @@ tasks.register('buildNative', Exec) {
         // If no cache, probe for available VS versions
         if (!selectedVS) {
             def vsVersions = [
-                ["Visual Studio 17 2022", "vs2022"]
+                ["Visual Studio 17 2022", "vs2022"],
+                ["Visual Studio 18 2026", "vs2026"]
             ]
 
             for (vs in vsVersions) {
@@ -287,8 +300,7 @@ tasks.register('buildNative', Exec) {
                 def probeOutput = new ByteArrayOutputStream()
                 try {
                     def probeResult = exec {
-                        commandLine 'cmake', '-G', vs[0], '-A', 'x64', '..'
-                        workingDir probeDir
+                        commandLine 'cmake', '-S', file('src/main/cpp'), '-B', probeDir, '-G', vs[0], '-A', 'x64'
                         standardOutput = probeOutput
                         errorOutput = new ByteArrayOutputStream()
                         ignoreExitValue = true
@@ -311,14 +323,18 @@ tasks.register('buildNative', Exec) {
         }
 
         if (!selectedVS) {
-            logger.warn("未找到可用的 Visual Studio 版本，跳过原生库构建。已有的 DLL 将被使用。")
-            commandLine 'cmd', '/c', 'echo Skipping native build - no Visual Studio found'
-            return
+            throw new GradleException("未找到可用的 Visual Studio 2022/2026 C++ 工具链。请安装受支持的 MSVC，或显式使用 -PskipNative=true 选择预编译 DLL。")
         }
 
-        // 使用检测到的版本
-        commandLine 'cmd', '/c',
-            "cmake .. -G \"${selectedVS}\" -A x64 && cmake --build . --config Release"
+        // 直接调用 CMake，避免 cmd 包装带来不同的 PATH/引号行为。
+        commandLine 'cmake', '-S', '..', '-B', '.', '-G', selectedVS, '-A', 'x64'
+    }
+
+    doLast {
+        exec {
+            workingDir file('src/main/cpp/build')
+            commandLine 'cmake', '--build', '.', '--config', 'Release'
+        }
     }
 
     workingDir 'src/main/cpp/build'
@@ -328,21 +344,126 @@ tasks.register('buildNative', Exec) {
     }
 }
 
-// 确保 native 库在打包前被正确包含
-processResources {
-    // 设置重复处理策略
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+def skipNativeBuild = project.hasProperty('skipNative') && project.property('skipNative').toString().toBoolean()
+def nativePrebuiltDir = file('src/main/resources/native/windows/x64')
+def nativeBuildOutputDir = file('src/main/cpp/dist_native')
+def nativeRuntimeDir = file("$buildDir/native-runtime")
 
-    // 复制整个 resources 目录（包括 native 子目录）
-    from('src/main/resources') {
-        include '**/*'
+def computeNativeSha256 = { File source ->
+    def digest = java.security.MessageDigest.getInstance('SHA-256')
+    source.withInputStream { input ->
+        byte[] buffer = new byte[8192]
+        int bytesRead
+        while ((bytesRead = input.read(buffer)) != -1) {
+            digest.update(buffer, 0, bytesRead)
+        }
+    }
+    digest.digest().encodeHex().toString()
+}
+
+tasks.register('prepareNativeRuntime', Sync) {
+    group 'build'
+    description 'Stage exactly one set of native runtime files for packaging and hashing'
+
+    if (!skipNativeBuild) {
+        dependsOn buildNative
+    }
+
+    from(nativePrebuiltDir) {
+        include '*.dll'
+        exclude 'fsr3_vulkanmod.dll'
+        if (!skipNativeBuild) {
+            exclude 'fsr_native.dll', 'nvngx_dlss.dll'
+        }
+    }
+    if (!skipNativeBuild) {
+        from(nativeBuildOutputDir) {
+            include '*.dll'
+            exclude 'fsr3_vulkanmod.dll'
+        }
+    }
+
+    into nativeRuntimeDir
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+
+    doLast {
+        def mainDll = new File(nativeRuntimeDir, 'fsr_native.dll')
+        def amdVkDll = new File(nativeRuntimeDir, 'amd_fidelityfx_vk.dll')
+        if (!mainDll.isFile() || mainDll.length() < 512L * 1024L) {
+            throw new GradleException("Native runtime is missing a valid fsr_native.dll: ${mainDll}")
+        }
+        if (!amdVkDll.isFile()) {
+            throw new GradleException("Native runtime is missing amd_fidelityfx_vk.dll: ${amdVkDll}")
+        }
+        if (new File(nativeRuntimeDir, 'fsr3_vulkanmod.dll').exists()) {
+            throw new GradleException('Legacy fsr3_vulkanmod.dll must not enter the native runtime')
+        }
+
+        def manifest = new File(nativeRuntimeDir, 'sdk_manifest.txt')
+        def lines = nativeRuntimeDir.listFiles().findAll { it.name.endsWith('.dll') }.sort { it.name }.collect {
+            "  - ${it.name} (${it.length()} bytes, SHA-256 ${computeNativeSha256(it)})"
+        }
+        manifest.setText([
+            'FSR3 Mod Native Runtime Manifest',
+            "SDK Version: AMD FidelityFX SDK ${project.fidelityfx_sdk_version}",
+            "Input Mode: ${skipNativeBuild ? 'prebuilt (-PskipNative=true)' : 'CMake Release build'}",
+            '',
+            'Included Files:',
+            *lines,
+            ''
+        ].join(System.lineSeparator()), 'UTF-8')
     }
 }
 
-// 确保在 processResources 之前执行 copyNativeLibs 和 copyAMDLibs 任务
-processResources.dependsOn createResourcesDirs, copyNativeLibs, copyAMDLibs
+tasks.register('generateNativeBuildInfo') {
+    group 'build'
+    description 'Generate Java SDK version and SHA-256 constants from the staged runtime DLLs'
 
-// 确保 jar 任务依赖于 processResources
+    dependsOn prepareNativeRuntime
+    inputs.dir(nativeRuntimeDir)
+    def outputFile = file("${nativeBuildInfoSourceDir}/com/framegeneration/config/FSR3NativeBuildInfo.java")
+    outputs.file(outputFile)
+
+    doLast {
+        def sdkVersion = project.fidelityfx_sdk_version.toString()
+        if (!(sdkVersion ==~ /\d+\.\d+\.\d+/)) {
+            throw new GradleException("Invalid fidelityfx_sdk_version: ${sdkVersion}")
+        }
+        def mainHash = computeNativeSha256(new File(nativeRuntimeDir, 'fsr_native.dll'))
+        def amdHash = computeNativeSha256(new File(nativeRuntimeDir, 'amd_fidelityfx_vk.dll'))
+        outputFile.parentFile.mkdirs()
+        outputFile.setText("""package com.framegeneration.config;
+
+/** Generated from the native runtime staged for this build. Do not edit. */
+public final class FSR3NativeBuildInfo {
+    public static final String FIDELITYFX_SDK_VERSION = \"${sdkVersion}\";
+    public static final String SHA256_MAIN_NATIVE_WINDOWS = \"${mainHash}\";
+    public static final String SHA256_AMD_VK_DLL = \"${amdHash}\";
+
+    private FSR3NativeBuildInfo() {
+    }
+}
+""", 'UTF-8')
+        logger.lifecycle("Native build info: SDK ${sdkVersion}, fsr_native.dll SHA-256 ${mainHash}")
+    }
+}
+
+processResources {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+
+    doFirst {
+        delete(file("$buildDir/resources/main/native/windows"))
+    }
+
+    // Source-tree DLLs are inputs only. Only the staged runtime reaches the artifact.
+    exclude 'native/windows/**'
+    from(nativeRuntimeDir) {
+        into 'native/windows/x64'
+    }
+}
+
+processResources.dependsOn prepareNativeRuntime, generateNativeBuildInfo
+
 jar {
     dependsOn processResources
 }

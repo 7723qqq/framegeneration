@@ -1,22 +1,9 @@
 package com.framegeneration.fsr3;
 
-import com.framegeneration.fsr3.backend.VulkanBackend;
-import com.framegeneration.fsr3.context.FSR3ContextManager;
-import com.framegeneration.fsr3.debug.DebugVisualization;
-import com.framegeneration.fsr3.framegen.FrameGenerator;
-import com.framegeneration.fsr3.fsr4.FSR4Pipeline;
-import com.framegeneration.fsr3.ui.UICompositor;
-import com.framegeneration.fsr3.upscale.UpscaleManager;
-import com.framegeneration.fsr3.nativeapi.*;
-
-import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Contract;
 
 public class FSR3Native {
 
@@ -199,6 +186,9 @@ public class FSR3Native {
 
     public static native boolean isFSR4Supported();
 
+    /** Returns whether the requested compact version (4=FSR4, 9=FSR4.1) is supported. */
+    public static native boolean isFSR4VersionSupported(int version);
+
     // ==================== SwapChain Management ====================
 
     public static native long getWindowHandle();
@@ -346,9 +336,26 @@ public class FSR3Native {
 
     public static native boolean initializeFSR3ZeroCopy(int renderW, int renderH, int displayW, int displayH);
 
-    public static native boolean dispatchFSR3ZeroCopy(long colorTex, long depthTex, long motionTex, long outputTex, float jitterX, float jitterY, float sharpness, float deltaTime, boolean reset);
+    public static native boolean dispatchFSR3ZeroCopy(
+        long colorTex, long depthTex, long motionTex, long reactiveTex, long transparencyTex, long outputTex,
+        int reactiveGlTexture, int transparencyGlTexture,
+        float jitterX, float jitterY, float sharpness, float deltaTime, boolean reset,
+        float cameraNear, float cameraFar, float cameraFovVerticalRadians);
 
     public static native void cleanupFSR3ZeroCopy();
+
+    // FSR4 uses the same shared images, command buffer and timeline as FSR3.
+    public static native boolean nativeInitializeFSR4ZeroCopy(
+        int renderW, int renderH, int displayW, int displayH);
+
+    public static native boolean nativeCleanupFSR4ZeroCopy();
+
+    public static native boolean dispatchFSR4ZeroCopy(
+        long colorTex, long depthTex, long motionTex, long reactiveTex, long transparencyTex, long outputTex,
+        int reactiveGlTexture, int transparencyGlTexture,
+        float jitterX, float jitterY, float motionVectorScaleX, float motionVectorScaleY,
+        float sharpness, float deltaTimeMs, boolean reset, float preExposure,
+        float cameraNear, float cameraFar, float cameraFovVerticalRadians, long frameIndex);
 
     /**
      * Returns the native-owned zero-copy input GL texture created by
@@ -408,6 +415,19 @@ public class FSR3Native {
                                                        boolean enableEdgeEnhancement, boolean enableColorCorrection);
 
     public static native void destroyLightweightNNPipeline(long pipeline);
+
+    public static native boolean executeFSR4AIUpscale(
+        long colorTexture, long depthTexture, long motionTexture, long exposureTexture,
+        long reactiveTexture, long transparencyTexture, long outputTexture,
+        int srcWidth, int srcHeight, int dstWidth, int dstHeight,
+        float jitterX, float jitterY, float motionVectorScaleX, float motionVectorScaleY,
+        long frameIndex, float deltaTimeMs, float exposureValue, boolean reset,
+        float cameraNear, float cameraFar, float cameraFovVerticalRadians,
+        float cameraPosX, float cameraPosY, float cameraPosZ,
+        float cameraUpX, float cameraUpY, float cameraUpZ,
+        float cameraRightX, float cameraRightY, float cameraRightZ,
+        float cameraForwardX, float cameraForwardY, float cameraForwardZ,
+        boolean enableEdgeEnhancement, boolean enableColorCorrection);
 
     public static native long blendFSR4Outputs(long colorTexture, long outputTexture, float blendFactor);
 
@@ -560,8 +580,6 @@ public class FSR3Native {
 
     public static native void nativeCleanup();
 
-    public static native void nativeShutdown();
-
     public static native long nativeCreateContext(int renderWidth, int renderHeight, int displayWidth, int displayHeight, boolean enableFrameGeneration, boolean enableDebug);
 
     public static native void nativeDestroyFSR3Context(long context);
@@ -622,17 +640,15 @@ public class FSR3Native {
 
     public static native void nativeDestroyVulkanTimelineSemaphore(long semaphore);
 
-    public static native void nativeSignalVulkanTimelineSemaphore(long semaphore, long value);
+    public static native boolean nativeSignalVulkanTimelineSemaphore(long semaphore, long value);
 
-    public static native void nativeWaitVulkanTimelineSemaphore(long semaphore, long value, long timeoutNanos);
+    public static native boolean nativeWaitVulkanTimelineSemaphore(long semaphore, long value, long timeoutNanos);
 
     public static native long nativeGetVulkanTimelineSemaphoreValue(long semaphore);
 
     public static native long nativeCreateVulkanBinarySemaphore();
 
     public static native void nativeDestroyVulkanBinarySemaphore(long semaphore);
-
-    public static native boolean nativeExportGLSemaphore(int glSemaphore);
 
 
     public static native boolean nativePresentGLTextureToScreen(int glTextureId, int width, int height);
@@ -704,21 +720,42 @@ public class FSR3Native {
 
     public static native boolean nativeOpticalFlowCreate(int renderWidth, int renderHeight);
 
-    public static native void nativeOpticalFlowDestroy();
+    public static native boolean nativeOpticalFlowDestroy();
 
     public static native boolean nativeComputeOpticalFlowOfficial(long commandBuffer, long currentColorView, boolean reset);
 
     public static native boolean nativeFrameInterpolationCreate(int renderWidth, int renderHeight,
         int displayWidth, int displayHeight, boolean depthInverted, boolean hdrEnabled);
 
-    public static native void nativeFrameInterpolationDestroy();
+    public static native boolean nativeFrameInterpolationDestroy();
 
-    public static native boolean nativePrepareFrameForInterpolation(long colorImage, long depthImage, long motionVectorImage);
+    public static native boolean nativePrepareFrameForInterpolation(
+        long depthImage, long motionVectorImage,
+        float jitterX, float jitterY, float frameTimeDeltaMs,
+        float cameraNear, float cameraFar, float cameraFovVerticalRadians,
+        float cameraX, float cameraY, float cameraZ,
+        float cameraUpX, float cameraUpY, float cameraUpZ,
+        float cameraRightX, float cameraRightY, float cameraRightZ,
+        float cameraForwardX, float cameraForwardY, float cameraForwardZ,
+        long frameId);
 
     public static native boolean nativeDispatchFrameInterpolationOfficial(long commandBuffer,
         long currentBackBufferView, long hudlessColorView, long outputImageView,
         float frameTimeDelta, long frameId, boolean reset,
-        float cameraNear, float cameraFar, float cameraFov);
+        float cameraNear, float cameraFar, float cameraFovVerticalRadians);
+
+    /**
+     * Records and submits feed -> prepare -> optical flow -> interpolation -> present-back
+     * in one Vulkan command buffer. Delta time is milliseconds; FOV is vertical radians.
+     */
+    public static native boolean nativeProcessOfficialFrameInterpolation(
+        long sharedOutputImage, long depthImage, long motionVectorImage,
+        float jitterX, float jitterY, float frameTimeDeltaMs, long frameId, boolean reset,
+        float cameraNear, float cameraFar, float cameraFovVerticalRadians,
+        float cameraX, float cameraY, float cameraZ,
+        float cameraUpX, float cameraUpY, float cameraUpZ,
+        float cameraRightX, float cameraRightY, float cameraRightZ,
+        float cameraForwardX, float cameraForwardY, float cameraForwardZ);
 
     public static native long nativeGetOpticalFlowVectorImage();
 
@@ -744,7 +781,7 @@ public class FSR3Native {
 
     public static native boolean nativeIsOfficialFrameGenerationInitialized();
 
-    public static native void nativeCleanupOfficialFrameGeneration();
+    public static native boolean nativeCleanupOfficialFrameGeneration();
 
     /**
      * Returns the context-manager backend handles so Java layers can target
@@ -755,9 +792,15 @@ public class FSR3Native {
     public static native long[] getVulkanBackendHandles();
 
     /**
-     * Returns the official frame-interpolation manager's own output view.
-     * Pair it only with its own output image (see present/feed below);
-     * pairing it with any other image is undefined behavior.
+     * Returns the manager-owned current-frame input view, populated by
+     * {@link #nativeFeedFrameInterpolationInput(long)} before OF/FI dispatch.
+     *
+     * @return VkImageView handle, or 0 when frame interpolation is not initialized
+     */
+    public static native long nativeGetFrameInterpolationInputView();
+
+    /**
+     * Returns the manager-owned, distinct interpolated-output view.
      *
      * @return VkImageView handle, or 0 when frame interpolation is not initialized
      */
@@ -820,551 +863,93 @@ public class FSR3Native {
 
     public static native float[] getJitterOffset(float frameIndex);
 
-    private static final AtomicBoolean libraryLoadChecked = new AtomicBoolean(false);
-
     public static boolean checkNativeLibraryLoaded() {
-        if (libraryLoadChecked.get()) {
-            return isNativeLibraryLoaded();
-        }
-        synchronized (FSR3Native.class) {
-            if (libraryLoadChecked.get()) {
-                return isNativeLibraryLoaded();
-            }
-            try {
-                boolean loaded = isNativeLibraryLoaded();
-                libraryLoadChecked.set(true);
-                if (loaded) {
-                    FSR3Logger.info("[FSR3Native] Native library verified as loaded");
-                } else {
-                    FSR3Logger.warn("[FSR3Native] Native library not loaded");
-                }
-                return loaded;
-            } catch (Exception e) {
-                FSR3Logger.error("[FSR3Native] Error checking native library: {}", e.getMessage());
-                libraryLoadChecked.set(true);
-                return false;
-            }
-        }
+        return FSR3NativeSafeCalls.checkNativeLibraryLoaded();
     }
 
     public static boolean[] getSupportedVersions() {
-        try {
-            boolean fsr1 = true;
-            boolean fsr2 = Safe.isUpscaleSupported();
-            boolean fsr3 = Safe.isFrameGenerationSupported();
-            boolean fsr4 = Safe.isFSR4Supported();
-            FSR3Logger.debug("[FSR3Native] Versions - FSR1: {}, FSR2: {}, FSR3: {}, FSR4: {}", fsr1, fsr2, fsr3, fsr4);
-            return new boolean[]{fsr1, fsr2, fsr3, fsr4};
-        } catch (UnsatisfiedLinkError e) {
-            FSR3Logger.error("[FSR3Native] Native library not available for version check: {}", e.getMessage());
-            return new boolean[]{true, false, false, false};
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error checking versions: {}", e.getMessage());
-            return new boolean[]{true, false, false, false};
-        }
+        return FSR3NativeSafeCalls.getSupportedVersions();
     }
 
     public static String getSafeVersion() {
-        try {
-            String version = getVersion();
-            if (version != null && !version.isEmpty()) {
-                return version;
-            }
-            FSR3Logger.warn("[FSR3Native] Version returned empty");
-            return "Unknown";
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error getting version: {}", e.getMessage());
-            return "Unknown";
-        }
+        return FSR3NativeSafeCalls.getSafeVersion();
     }
 
     @Nullable
     public static String getLastErrorSafe() {
-        try {
-            return getLastError();
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error getting last error: {}", e.getMessage());
-            return null;
-        }
+        return FSR3NativeSafeCalls.getLastErrorSafe();
     }
 
     @NotNull
     public static float[] getStatsSafe(long contextHandle) {
-        try {
-            float[] stats = getStats(contextHandle);
-            return stats != null ? stats : new float[0];
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error getting stats: {}", e.getMessage());
-            return new float[0];
-        }
+        return FSR3NativeSafeCalls.getStatsSafe(contextHandle);
     }
 
     @NotNull
     public static float[] getStatsSafe() {
-        try {
-            float[] stats = getStats();
-            return stats != null ? stats : new float[0];
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error getting stats: {}", e.getMessage());
-            return new float[0];
-        }
+        return FSR3NativeSafeCalls.getStatsSafe();
     }
 
     @NotNull
     public static float[] getJitterOffsetSafe(long contextHandle, int frameIndex) {
-        try {
-            float[] outXY = new float[2];
-            if (getJitterOffset(contextHandle, frameIndex, outXY)) {
-                return outXY;
-            }
-            return new float[]{0.0f, 0.0f};
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error getting jitter offset: {}", e.getMessage());
-            return new float[]{0.0f, 0.0f};
-        }
+        return FSR3NativeSafeCalls.getJitterOffsetSafe(contextHandle, frameIndex);
     }
 
     public static boolean getSafeFSR4Available() {
-        try {
-            return isFSR4Supported();
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error checking FSR4: {}", e.getMessage());
-            return false;
-        }
+        return FSR3NativeSafeCalls.getSafeFSR4Available();
     }
 
     public static boolean getSafeFSR3Supported() {
-        try {
-            return isFrameGenerationSupported() || isUpscaleSupported();
-        } catch (Exception e) {
-            FSR3Logger.error("[FSR3Native] Error checking FSR3: {}", e.getMessage());
-            return false;
-        }
+        return FSR3NativeSafeCalls.getSafeFSR3Supported();
     }
 
-    public static class BackendFacade {
-        private static final NativeBackend IMPL = new NativeBackend();
-
-        public static boolean initialize() { return IMPL.initialize(); }
-
-        public static void shutdown() { IMPL.shutdown(); }
-
-        public static boolean isInitialized() { return IMPL.isInitialized(); }
-
-        public static long getDevice() { return IMPL.getDevice(); }
-
-        public static long getPhysicalDevice() { return IMPL.getPhysicalDevice(); }
-
-        public static String getBackendName() { return IMPL.getBackendName(); }
-
-        public static boolean isGLSharingSupported() { return IMPL.isGLSharingSupported(); }
-
-        public static boolean checkExtensionSupport(String extensionName) { return IMPL.checkExtensionSupport(extensionName); }
-
-        public static boolean isFeatureSupported(String feature) { return IMPL.isFeatureSupported(feature); }
-
-        public static void cleanup(long device) { IMPL.cleanup(device); }
-
-        public static void waitForGPUIdle() { IMPL.waitForGPUIdle(); }
-
-        public static long getCurrentCommandBuffer() { return IMPL.getCurrentCommandBuffer(); }
-
-        public static long createShaderModule(ByteBuffer spirvCode, int stage, int flags) { return IMPL.createShaderModule(spirvCode, stage, flags); }
-
-        public static void destroyShaderModule(long nativeHandle) { IMPL.destroyShaderModule(nativeHandle); }
-
-        public static byte[] compileGlslToSpirv(String source, int stage) { return IMPL.compileGlslToSpirv(source, stage); }
-
-        public static String getBuildInfo() { return IMPL.getBuildInfo(); }
-
-        public static String getLastError() { return IMPL.getLastError(); }
+    public static class BackendFacade extends FSR3NativeBackendFacade {
     }
 
-    public static class ContextFacade {
-        private static final NativeContext IMPL = new NativeContext();
-
-        public static long createContext(long vkInstance, long physicalDevice, long device,
-                                        int renderWidth, int renderHeight,
-                                        int displayWidth, int displayHeight,
-                                        boolean frameGenEnabled) {
-            return IMPL.createContext(vkInstance, physicalDevice, device, renderWidth, renderHeight, displayWidth, displayHeight, frameGenEnabled);
-        }
-
-        public static void destroyContext() { IMPL.destroyContext(); }
-
-        public static void destroyContext(long handle) { IMPL.destroyContext(handle); }
-
-        public static long getCurrentContext() { return IMPL.getCurrentContext(); }
-
-        public static boolean isContextInitialized() { return IMPL.isContextInitialized(); }
-
-        public static void updateContext(int frameIndex, float jitterX, float jitterY) { IMPL.updateContext(frameIndex, jitterX, jitterY); }
-
-        public static void updateContext(long handle, int frameIndex, float jitterX, float jitterY) { IMPL.updateContext(handle, frameIndex, jitterX, jitterY); }
-
-        public static float[] getJitterOffset(long handle, int frameIndex) { return IMPL.getJitterOffset(handle, frameIndex); }
-
-        public static void updateResolution(int renderWidth, int renderHeight, int displayWidth, int displayHeight) { IMPL.updateResolution(renderWidth, renderHeight, displayWidth, displayHeight); }
-
-        public static void setSharpness(float sharpness) { IMPL.setSharpness(sharpness); }
-
-        public static float getSharpness() { return IMPL.getSharpness(); }
-
-        public static void resetHistory() { IMPL.resetHistory(); }
-
-        public static void shutdown() { IMPL.shutdown(); }
-
-        public static String getVersion() { return IMPL.getVersion(); }
-
-        @NotNull
-        public static float[] getStats() { return IMPL.getStats(); }
-
-        @NotNull
-        public static float[] getStats(long contextHandle) { return IMPL.getStats(contextHandle); }
+    public static class ContextFacade extends FSR3NativeContextFacade {
     }
 
-    public static class FSR4Facade {
-        private static final NativeFSR4 IMPL = new NativeFSR4();
+    public static class FSR4Facade extends FSR3NativeFSR4Facade {
 
-        public static boolean initializeSystem() { return IMPL.initializeSystem(); }
-
-        public static void cleanupSystem() { IMPL.cleanupSystem(); }
-
-        public static boolean isSupported() { return IMPL.isSupported(); }
-
-        public static boolean isAvailable() { return IMPL.isAvailable(); }
-
-        public static long initialize(int width, int height, boolean useVulkan) { return IMPL.initialize(width, height, useVulkan); }
-
-        public static void cleanup() { IMPL.cleanup(); }
-
-        public static boolean executeAIUpscale(long colorTexture, long outputTexture,
-                                              int srcWidth, int srcHeight,
-                                              int dstWidth, int dstHeight) {
-            return IMPL.executeAIUpscale(colorTexture, outputTexture, srcWidth, srcHeight, dstWidth, dstHeight);
-        }
-
-        public static boolean executeAIUpscale(long colorTexture, long outputTexture,
-                                              int srcWidth, int srcHeight,
-                                              int dstWidth, int dstHeight,
-                                              boolean enableEdgeEnhancement, boolean enableColorCorrection) {
-            return FSR3Native.nativeExecuteFSR4AIUpscale(colorTexture, outputTexture,
-                                                         srcWidth, srcHeight,
-                                                         dstWidth, dstHeight,
-                                                         enableEdgeEnhancement, enableColorCorrection);
-        }
-
-        public static long dispatchPipeline(long pipeline, long colorTexture, long outputTexture) { return IMPL.dispatchPipeline(pipeline, colorTexture, outputTexture); }
-
-        public static long createLightweightNNPipeline(int srcWidth, int srcHeight, int dstWidth, int dstHeight) { return IMPL.createLightweightNNPipeline(srcWidth, srcHeight, dstWidth, dstHeight); }
-
-        public static boolean dispatchLightweightNN(long pipeline, long colorTexture, long outputTexture) { return IMPL.dispatchLightweightNN(pipeline, colorTexture, outputTexture); }
-
-        public static boolean dispatchLightweightNN(long pipeline, long colorTexture, long outputTexture,
-                                                      boolean enableEdgeEnhancement, boolean enableColorCorrection) {
-            return FSR3Native.dispatchLightweightNN(pipeline, colorTexture, outputTexture,
-                                                    enableEdgeEnhancement, enableColorCorrection);
-        }
-
-        public static void destroyLightweightNNPipeline(long pipeline) { IMPL.destroyLightweightNNPipeline(pipeline); }
-
-        public static long blendOutputs(long colorTexture, long outputTexture, float blendFactor) { return IMPL.blendOutputs(colorTexture, outputTexture, blendFactor); }
     }
 
-    public static class FrameGenFacade {
-        private static final NativeFrameGen IMPL = new NativeFrameGen();
-
-        public static boolean initialize(int renderWidth, int renderHeight, int displayWidth, int displayHeight) { return IMPL.initialize(renderWidth, renderHeight, displayWidth, displayHeight); }
-
-        public static int initializeSimple(int width, int height) { return IMPL.initializeSimple(width, height); }
-
-        public static void cleanup() { IMPL.cleanup(); }
-
-        public static void setEnabled(boolean enabled) { IMPL.setEnabled(enabled); }
-
-        public static boolean isEnabled() { return IMPL.isEnabled(); }
-
-        public static void setInterpolationRatio(int ratio) { IMPL.setInterpolationRatio(ratio); }
-
-        public static int getInterpolationRatio() { return IMPL.getInterpolationRatio(); }
-
-        public static boolean isSupported() { return IMPL.isSupported(); }
-
-        public static boolean isFallbackActive() { return IMPL.isFallbackActive(); }
-
-        public static String getFallbackReason() { return IMPL.getFallbackReason(); }
-
-        public static long generateFrame(long currFrame, long prevFrame, long depthFrame) { return IMPL.generateFrame(currFrame, prevFrame, depthFrame); }
-
-        public static void beginTiming() { IMPL.beginTiming(); }
-
-        public static void endTiming() { IMPL.endTiming(); }
-
-        @NotNull
-        public static float[] getStats() { return IMPL.getStats(); }
+    public static class FrameGenFacade extends FSR3NativeFrameGenFacade {
     }
 
-    public static class UpscaleFacade {
-        private static final NativeUpscale IMPL = new NativeUpscale();
-
-        public static boolean upscale(long colorTex, long depthTex, long motionTex, long outputTex,
-                                     float jitterX, float jitterY, float sharpness) {
-            return IMPL.upscale(colorTex, depthTex, motionTex, outputTex, jitterX, jitterY, sharpness);
-        }
-
-        public static boolean dispatch(long contextHandle, long colorTexture, long depthTexture,
-                                       long motionVectorTexture, long outputTexture) {
-            return IMPL.dispatch(contextHandle, colorTexture, depthTexture, motionVectorTexture, outputTexture);
-        }
-
-        public static boolean dispatchWithReactive(long contextHandle, long colorTexture,
-                                                   long depthTexture, long motionVectorTexture,
-                                                   long reactiveMask, long outputTexture) {
-            return IMPL.dispatchWithReactive(contextHandle, colorTexture, depthTexture, motionVectorTexture, reactiveMask, outputTexture);
-        }
-
-        public static boolean initializeReactiveMaskSystem(int width, int height) { return IMPL.initializeReactiveMaskSystem(width, height); }
-
-        public static void setReactiveMaskThresholds(float high, float low) { IMPL.setReactiveMaskThresholds(high, low); }
-
-        public static void clearReactiveMask() { IMPL.clearReactiveMask(); }
-
-        public static void setSharpnessZeroCopy(float sharpness) { IMPL.setSharpnessZeroCopy(sharpness); }
-
-        public static float getSharpness() { return IMPL.getSharpness(); }
-
-        public static boolean isSupported() { return IMPL.isSupported(); }
-
-        public static void cleanupHistorySystem() { IMPL.cleanupHistorySystem(); }
-
-        public static void cleanupReactiveMask() { IMPL.cleanupReactiveMask(); }
-
-        public static boolean initializeReactiveMask(int width, int height) { return IMPL.initializeReactiveMask(width, height); }
+    public static class UpscaleFacade extends FSR3NativeUpscaleFacade {
     }
 
-    public static class UIFacade {
-        private static final NativeUI IMPL = new NativeUI();
-
-        public static boolean initialize(int width, int height) { return IMPL.initialize(width, height); }
-
-        public static void cleanup() { IMPL.cleanup(); }
-
-        public static boolean composite(long sceneImage, long outputImage, int width, int height) { return IMPL.composite(sceneImage, outputImage, width, height); }
-
-        public static void setOpacity(float opacity) { IMPL.setOpacity(opacity); }
-
-        public static float getOpacity() { return IMPL.getOpacity(); }
-
-        public static void setUseAlphaBlend(boolean enabled) { IMPL.setUseAlphaBlend(enabled); }
-
-        public static boolean isUsingAlphaBlend() { return IMPL.isUsingAlphaBlend(); }
-
-        public static void clearBuffer() { IMPL.clearBuffer(); }
-
-        public static void beginTiming() { IMPL.beginTiming(); }
-
-        public static void endTiming() { IMPL.endTiming(); }
+    public static class UIFacade extends FSR3NativeUIFacade {
     }
 
-    public static class DepthFacade {
-        private static final NativeDepth IMPL = new NativeDepth();
-
-        public static boolean initialize(int width, int height, boolean useReverseZParam) { return IMPL.initialize(width, height, useReverseZParam); }
-
-        public static void cleanup() { IMPL.cleanup(); }
-
-        public static synchronized void setDepthPlanes(float near, float far) { IMPL.setDepthPlanes(near, far); }
+    public static class DepthFacade extends FSR3NativeDepthFacade {
+        public static synchronized void setDepthPlanes(float near, float far) {
+            FSR3NativeDepthFacade.setDepthPlanes(near, far);
+        }
 
         public static synchronized void setDepthConfiguration(boolean depthInvertedParam, boolean depthInfiniteParam,
                                                   float nearPlaneParam, float farPlaneParam) {
-            IMPL.setDepthConfiguration(depthInvertedParam, depthInfiniteParam, nearPlaneParam, farPlaneParam);
+            FSR3NativeDepthFacade.setDepthConfiguration(depthInvertedParam, depthInfiniteParam, nearPlaneParam, farPlaneParam);
         }
-
-        public static void setDepthVisualization(boolean enabled) { IMPL.setDepthVisualization(enabled); }
-
-        public static void storeFrameToHistory(long frameImage, int width, int height) { IMPL.storeFrameToHistory(frameImage, width, height); }
-
-        public static boolean isInitialized() { return IMPL.isInitialized(); }
-
-        public static boolean isDepthInverted() { return IMPL.isDepthInverted(); }
-
-        public static boolean isDepthInfinite() { return IMPL.isDepthInfinite(); }
-
-        public static float getNearPlane() { return IMPL.getNearPlane(); }
-
-        public static float getFarPlane() { return IMPL.getFarPlane(); }
     }
 
-    public static class GLFacade {
-        private static final NativeGL IMPL = new NativeGL();
-
-        public static long importTexture(long contextHandle, int glTextureId, int width, int height, int format) { return IMPL.importTexture(contextHandle, glTextureId, width, height, format); }
-
-        public static long importTexture(int glTextureId, int width, int height, int type) { return IMPL.importTexture(glTextureId, width, height, type); }
-
-        public static void releaseTexture(long contextHandle, long texturePtr) { IMPL.releaseTexture(contextHandle, texturePtr); }
-
-        public static void presentToScreen(int glTexture, int width, int height) { IMPL.presentToScreen(glTexture, width, height); }
-
-        public static boolean presentToScreenWithResult(int glTexture, int width, int height) { return IMPL.presentToScreenWithResult(glTexture, width, height); }
-
-        public static void registerMemoryObject(int glMemoryObject) { IMPL.registerMemoryObject(glMemoryObject); }
-
-        public static void registerSemaphore(int glSemaphore) { IMPL.registerSemaphore(glSemaphore); }
-
-        public static boolean importSemaphore(int glSemaphore, long win32Handle) { return IMPL.importSemaphore(glSemaphore, win32Handle); }
-
-        public static long createGLFence(boolean signaled) { return IMPL.createGLFence(signaled); }
-
-        public static void destroyGLFence(long fenceHandle) { IMPL.destroyGLFence(fenceHandle); }
-
-        public static boolean waitForFence(long fenceHandle, long timeoutNanos) { return IMPL.waitForFence(fenceHandle, timeoutNanos); }
-
-        public static boolean isSharingSupported() { return IMPL.isSharingSupported(); }
+    public static class GLFacade extends FSR3NativeGLFacade {
     }
 
-    public static class SyncFacade {
-        private static final NativeSync IMPL = new NativeSync();
-
-        public static boolean initializeSwapChain(long windowHandle, int width, int height, boolean vsync) { return IMPL.initializeSwapChain(windowHandle, width, height, vsync); }
-
-        public static void recreateSwapChain(int width, int height) { IMPL.recreateSwapChain(width, height); }
-
-        public static boolean recreateSwapChainWithResult(int width, int height) { return IMPL.recreateSwapChainWithResult(width, height); }
-
-        public static void destroySwapChain() { IMPL.destroySwapChain(); }
-
-        public static void setPresentMode(boolean enabled) { IMPL.setPresentMode(enabled); }
-
-        public static boolean isVSyncEnabled() { return IMPL.isVSyncEnabled(); }
-
-        public static long getWindowHandle() { return IMPL.getWindowHandle(); }
-
-        public static long createSharedSemaphore() { return IMPL.createSharedSemaphore(); }
-
-        public static void destroySharedSemaphore(long semaphore) { IMPL.destroySharedSemaphore(semaphore); }
-
-        public static long getSharedSemaphoreHandle(long semaphore) { return IMPL.getSharedSemaphoreHandle(semaphore); }
-
-        public static void signalSemaphore(long semaphore, long signalValue) { IMPL.signalSemaphore(semaphore, signalValue); }
-
-        public static void waitSemaphore(long semaphore, long waitValue, long timeoutNs) { IMPL.waitSemaphore(semaphore, waitValue, timeoutNs); }
-
-        public static long getGLTimelineSemaphore() { return IMPL.getGLTimelineSemaphore(); }
-
-        public static long getVkTimelineSemaphoreHandle() { return IMPL.getVkTimelineSemaphoreHandle(); }
-
-        public static void beginFrameTiming() { IMPL.beginFrameTiming(); }
-
-        public static void endFrameTiming() { IMPL.endFrameTiming(); }
-
-        public static boolean dispatchWithSync(long colorTex, long depthTex, int width, int height,
-                                                int displayW, int displayH, long waitSem, long signalSem) {
-            return IMPL.dispatchWithSync(colorTex, depthTex, width, height, displayW, displayH, waitSem, signalSem);
-        }
-
-        public static boolean waitDeviceIdle() { return IMPL.waitDeviceIdle(); }
+    public static class SyncFacade extends FSR3NativeSyncFacade {
     }
 
-    public static class DebugFacade {
-        private static final NativeDebug IMPL = new NativeDebug();
-
-        public static boolean initialize(int width, int height) { return IMPL.initialize(width, height); }
-
-        public static void cleanup() { IMPL.cleanup(); }
-
-        public static void setMotionVectorVisualization(boolean enabled) { IMPL.setMotionVectorVisualization(enabled); }
-
-        public static void setDepthVisualization(boolean enabled) { IMPL.setDepthVisualization(enabled); }
-
-        public static void setReactiveMaskVisualization(boolean enabled) { IMPL.setReactiveMaskVisualization(enabled); }
-
-        public static void setPerformanceOverlay(boolean enabled) { IMPL.setPerformanceOverlay(enabled); }
-
-        public static void setDebugMode(boolean enabled) { IMPL.setDebugMode(enabled); }
-
-        public static void setFSR3Debug(boolean enabled) { IMPL.setFSR3Debug(enabled); }
-
-        public static String getPerformanceStats() { return IMPL.getPerformanceStats(); }
+    public static class DebugFacade extends FSR3NativeDebugFacade {
     }
 
-    public static class MatrixFacade {
-        private static final NativeMatrix IMPL = new NativeMatrix();
-
-        public static void setCurrentViewMatrix(FloatBuffer viewMatrix) { IMPL.setCurrentViewMatrix(viewMatrix); }
-
-        public static void setCurrentProjectionMatrix(FloatBuffer projMatrix) { IMPL.setCurrentProjectionMatrix(projMatrix); }
-
-        public static void setPreviousViewMatrix(FloatBuffer viewMatrix) { IMPL.setPreviousViewMatrix(viewMatrix); }
-
-        public static void setPreviousProjectionMatrix(FloatBuffer projMatrix) { IMPL.setPreviousProjectionMatrix(projMatrix); }
-
-        public static float[] getCurrentViewMatrix() { return IMPL.getCurrentViewMatrix(); }
-
-        public static float[] getCurrentProjectionMatrix() { return IMPL.getCurrentProjectionMatrix(); }
-
-        public static float[] getPreviousViewMatrix() { return IMPL.getPreviousViewMatrix(); }
-
-        public static float[] getPreviousProjectionMatrix() { return IMPL.getPreviousProjectionMatrix(); }
+    public static class MatrixFacade extends FSR3NativeMatrixFacade {
     }
 
-    public static class ResourceFacade {
-        private static final NativeResource IMPL = new NativeResource();
-
-        public static long createSharedImage(int width, int height, int format, int usage) { return IMPL.createSharedImage(width, height, format, usage); }
-
-        public static void destroySharedImage(long image) { IMPL.destroySharedImage(image); }
-
-        public static long getSharedImageHandle(long vkImageId) { return IMPL.getSharedImageHandle(vkImageId); }
-
-        public static long[] getSharedImageSize(long vkImageId) { return IMPL.getSharedImageSize(vkImageId); }
-
-        public static long getVulkanImageHandle(long image) { return IMPL.getVulkanImageHandle(image); }
-
-        public static long createSharedSemaphore() { return IMPL.createSharedSemaphore(); }
-
-        public static void destroySharedSemaphore(long semaphore) { IMPL.destroySharedSemaphore(semaphore); }
-
-        public static long getSharedSemaphoreHandle(long semaphore) { return IMPL.getSharedSemaphoreHandle(semaphore); }
-
-        public static long createShaderModule(ByteBuffer spirvCode, int stage, int flags) { return IMPL.createShaderModule(spirvCode, stage, flags); }
-
-        public static void destroyShaderModule(long nativeHandle) { IMPL.destroyShaderModule(nativeHandle); }
-
-        public static byte[] compileGlslToSpirv(String source, int stage) { return IMPL.compileGlslToSpirv(source, stage); }
-
-        public static void registerGLMemoryObject(int glMemoryObject) { IMPL.registerGLMemoryObject(glMemoryObject); }
-
-        public static void registerGLSemaphore(int glSemaphore) { IMPL.registerGLSemaphore(glSemaphore); }
-
-        public static boolean importSemaphoreWin32Handle(int glSemaphore, long vkSemaphoreHandle) { return IMPL.importSemaphoreWin32Handle(glSemaphore, vkSemaphoreHandle); }
+    public static class ResourceFacade extends FSR3NativeResourceFacade {
     }
 
     public static void shutdownAll() {
-        FSR3Logger.info("[FSR3Native] Shutting down all subsystems...");
-
-        FrameGenerator.cleanup();
-        UICompositor.cleanup();
-        FSR4Pipeline.cleanup();
-        FSR4Pipeline.cleanupSystem();
-        UpscaleManager.cleanupHistorySystem();
-        UpscaleManager.cleanupReactiveMask();
-        DepthFacade.cleanup();
-        DebugVisualization.cleanup();
-
-        try { FSR3ResourceManager.getInstance().cleanup(); } catch (Exception e) {
-            FSR3Logger.warn("[FSR3Native] FSR3ResourceManager cleanup failed: {}", e.getMessage());
-        }
-        try { FSR3GLVulkanInterop.getInstance().cleanup(); } catch (Exception e) {
-            FSR3Logger.warn("[FSR3Native] FSR3GLVulkanInterop cleanup failed: {}", e.getMessage());
-        }
-
-        FSR3ContextManager.shutdown();
-        FSR3ContextManager.destroyContext();
-        nativeCleanupSwapChain();
-        VulkanBackend.shutdown();
-
-        FSR3Logger.info("[FSR3Native] All subsystems shutdown complete");
+        FSR3NativeShutdown.shutdownAll();
     }
 
 

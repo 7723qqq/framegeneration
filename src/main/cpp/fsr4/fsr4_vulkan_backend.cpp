@@ -20,30 +20,6 @@ namespace vulkan {
 // Diagnostic Helper Functions
 // ============================================================================
 
-static const char* getImageLayoutName(VkImageLayout layout) {
-    switch (layout) {
-        case VK_IMAGE_LAYOUT_UNDEFINED: return "UNDEFINED";
-        case VK_IMAGE_LAYOUT_GENERAL: return "GENERAL";
-        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: return "COLOR_ATTACHMENT_OPTIMAL";
-        case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: return "DEPTH_STENCIL_ATTACHMENT_OPTIMAL";
-        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: return "SHADER_READ_ONLY_OPTIMAL";
-        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return "TRANSFER_SRC_OPTIMAL";
-        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return "TRANSFER_DST_OPTIMAL";
-        case VK_IMAGE_LAYOUT_PREINITIALIZED: return "PREINITIALIZED";
-        case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL: return "DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL";
-        case VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT: return "ATTACHMENT_FEEDBACK_LOOP_OPTIMAL";
-        default: return "UNKNOWN";
-    }
-}
-
-static void printImageInfo(VkImage image, VkImageLayout layout, const char* label) {
-    if (image == VK_NULL_HANDLE) {
-        FSR4_LOG_WARN("[FSR4 Diagnostic] %s: image is NULL", label ? label : "unnamed");
-        return;
-    }
-    FSR4_LOG_INFO("[FSR4 Diagnostic] %s: layout=%s", label ? label : "unnamed", getImageLayoutName(layout));
-}
-
 // ============================================================================
 // Utility Functions
 // ============================================================================
@@ -229,12 +205,12 @@ void MLSRBuffer::cleanup(VkDevice device) {
 }
 
 bool MLSRBuffer::create(VkDevice device, VkPhysicalDevice physicalDevice,
-                        uint32_t width, uint32_t height, bool isFP8) {
+                        uint32_t frameWidth, uint32_t frameHeight, bool isFP8) {
     cleanup(device);
 
     constexpr uint32_t MAX_DIMENSION = 16384;
-    if (width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION) {
-        FSR4_LOG_ERROR("[FSR4 Vulkan] Invalid MLSR dimensions: %ux%u (max=%u)", width, height, MAX_DIMENSION);
+    if (frameWidth == 0 || frameHeight == 0 || frameWidth > MAX_DIMENSION || frameHeight > MAX_DIMENSION) {
+        FSR4_LOG_ERROR("[FSR4 Vulkan] Invalid MLSR dimensions: %ux%u (max=%u)", frameWidth, frameHeight, MAX_DIMENSION);
         return false;
     }
 
@@ -245,11 +221,11 @@ bool MLSRBuffer::create(VkDevice device, VkPhysicalDevice physicalDevice,
     size_t channelCount = 4;
     size_t elementSize = isFP8 ? 1 : 1;
     
-    size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    size_t pixelCount = static_cast<size_t>(frameWidth) * static_cast<size_t>(frameHeight);
     nhwcInputSize = pixelCount * channelCount * elementSize;
     
     if (pixelCount == 0 || nhwcInputSize / pixelCount != channelCount * elementSize) {
-        FSR4_LOG_ERROR("[FSR4 Vulkan] Integer overflow in NHWC input size calculation for %ux%u", width, height);
+        FSR4_LOG_ERROR("[FSR4 Vulkan] Integer overflow in NHWC input size calculation for %ux%u", frameWidth, frameHeight);
         return false;
     }
     
@@ -318,11 +294,11 @@ bool MLSRBuffer::create(VkDevice device, VkPhysicalDevice physicalDevice,
         FSR4_LOG_WARN("[FSR4 Vulkan] Failed to create persistent mapping, will use staging buffer");
     }
 
-    MLSRBuffer::width = width;
-    MLSRBuffer::height = height;
+    MLSRBuffer::width = frameWidth;
+    MLSRBuffer::height = frameHeight;
     isValid = true;
     FSR4_LOG_INFO("[FSR4 Vulkan] MLSR buffer created: input=%zu, size=%ux%u, staging=%zu, mapped=%d, fp8=%d",
-                   nhwcInputSize, width, height, stagingSize, persistentlyMapped, isFP8);
+                   nhwcInputSize, frameWidth, frameHeight, stagingSize, persistentlyMapped, isFP8);
     return true;
 }
 
@@ -456,9 +432,15 @@ FSR4InputResources::FSR4InputResources(FSR4InputResources&& other) noexcept
     , motionVectorView(other.motionVectorView)
     , motionVectorMemory(other.motionVectorMemory)
     , motionVectorFormat(other.motionVectorFormat)
+    , exposureImage(other.exposureImage)
+    , exposureView(other.exposureView)
+    , exposureMemory(other.exposureMemory)
     , reactiveMaskImage(other.reactiveMaskImage)
     , reactiveMaskView(other.reactiveMaskView)
     , reactiveMaskMemory(other.reactiveMaskMemory)
+    , transparencyMaskImage(other.transparencyMaskImage)
+    , transparencyMaskView(other.transparencyMaskView)
+    , transparencyMaskMemory(other.transparencyMaskMemory)
     , outputImage(other.outputImage)
     , outputView(other.outputView)
     , outputMemory(other.outputMemory)
@@ -476,9 +458,15 @@ FSR4InputResources::FSR4InputResources(FSR4InputResources&& other) noexcept
     other.motionVectorImage = VK_NULL_HANDLE;
     other.motionVectorView = VK_NULL_HANDLE;
     other.motionVectorMemory = VK_NULL_HANDLE;
+    other.exposureImage = VK_NULL_HANDLE;
+    other.exposureView = VK_NULL_HANDLE;
+    other.exposureMemory = VK_NULL_HANDLE;
     other.reactiveMaskImage = VK_NULL_HANDLE;
     other.reactiveMaskView = VK_NULL_HANDLE;
     other.reactiveMaskMemory = VK_NULL_HANDLE;
+    other.transparencyMaskImage = VK_NULL_HANDLE;
+    other.transparencyMaskView = VK_NULL_HANDLE;
+    other.transparencyMaskMemory = VK_NULL_HANDLE;
     other.outputImage = VK_NULL_HANDLE;
     other.outputView = VK_NULL_HANDLE;
     other.outputMemory = VK_NULL_HANDLE;
@@ -502,9 +490,15 @@ FSR4InputResources& FSR4InputResources::operator=(FSR4InputResources&& other) no
         std::swap(motionVectorView, other.motionVectorView);
         std::swap(motionVectorMemory, other.motionVectorMemory);
         std::swap(motionVectorFormat, other.motionVectorFormat);
+        std::swap(exposureImage, other.exposureImage);
+        std::swap(exposureView, other.exposureView);
+        std::swap(exposureMemory, other.exposureMemory);
         std::swap(reactiveMaskImage, other.reactiveMaskImage);
         std::swap(reactiveMaskView, other.reactiveMaskView);
         std::swap(reactiveMaskMemory, other.reactiveMaskMemory);
+        std::swap(transparencyMaskImage, other.transparencyMaskImage);
+        std::swap(transparencyMaskView, other.transparencyMaskView);
+        std::swap(transparencyMaskMemory, other.transparencyMaskMemory);
         std::swap(outputImage, other.outputImage);
         std::swap(outputView, other.outputView);
         std::swap(outputMemory, other.outputMemory);
@@ -561,6 +555,19 @@ void FSR4InputResources::cleanup(VkDevice device) {
         motionVectorImage = VK_NULL_HANDLE;
     }
 
+    if (exposureView != VK_NULL_HANDLE) {
+        vkDestroyImageView(device, exposureView, nullptr);
+        exposureView = VK_NULL_HANDLE;
+    }
+    if (exposureMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(device, exposureMemory, nullptr);
+        exposureMemory = VK_NULL_HANDLE;
+    }
+    if (exposureImage != VK_NULL_HANDLE) {
+        vkDestroyImage(device, exposureImage, nullptr);
+        exposureImage = VK_NULL_HANDLE;
+    }
+
     if (reactiveMaskView != VK_NULL_HANDLE) {
         vkDestroyImageView(device, reactiveMaskView, nullptr);
         reactiveMaskView = VK_NULL_HANDLE;
@@ -572,6 +579,19 @@ void FSR4InputResources::cleanup(VkDevice device) {
     if (reactiveMaskImage != VK_NULL_HANDLE) {
         vkDestroyImage(device, reactiveMaskImage, nullptr);
         reactiveMaskImage = VK_NULL_HANDLE;
+    }
+
+    if (transparencyMaskView != VK_NULL_HANDLE) {
+        vkDestroyImageView(device, transparencyMaskView, nullptr);
+        transparencyMaskView = VK_NULL_HANDLE;
+    }
+    if (transparencyMaskMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(device, transparencyMaskMemory, nullptr);
+        transparencyMaskMemory = VK_NULL_HANDLE;
+    }
+    if (transparencyMaskImage != VK_NULL_HANDLE) {
+        vkDestroyImage(device, transparencyMaskImage, nullptr);
+        transparencyMaskImage = VK_NULL_HANDLE;
     }
 
     if (outputView != VK_NULL_HANDLE) {
@@ -697,6 +717,19 @@ void FSR4InternalResources::cleanup(VkDevice device) {
         historyImage = VK_NULL_HANDLE;
     }
 
+    if (defaultExposureView != VK_NULL_HANDLE) {
+        vkDestroyImageView(device, defaultExposureView, nullptr);
+        defaultExposureView = VK_NULL_HANDLE;
+    }
+    if (defaultExposureMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(device, defaultExposureMemory, nullptr);
+        defaultExposureMemory = VK_NULL_HANDLE;
+    }
+    if (defaultExposureImage != VK_NULL_HANDLE) {
+        vkDestroyImage(device, defaultExposureImage, nullptr);
+        defaultExposureImage = VK_NULL_HANDLE;
+    }
+
     if (reprojectedView != VK_NULL_HANDLE) {
         vkDestroyImageView(device, reprojectedView, nullptr);
         reprojectedView = VK_NULL_HANDLE;
@@ -817,21 +850,38 @@ bool FSR4InternalResources::initialize(VkDevice device, VkPhysicalDevice physica
     FSR4_LOG_DEBUG("[FSR4 Vulkan] RCAS output image and view created");
 
     // Create History image
-    if (!createImage(device, physicalDevice, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
+    if (!createImage(device, physicalDevice, width, height, VK_FORMAT_R8G8B8A8_UNORM,
                      VK_IMAGE_TILING_OPTIMAL,
-                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                      historyImage, historyMemory)) {
         FSR4_LOG_ERROR("[FSR4 Vulkan] Failed to create history image");
         return false;
     }
     viewInfo.image = historyImage;
+    viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
     result = vkCreateImageView(device, &viewInfo, nullptr, &historyView);
     if (result != VK_SUCCESS) {
         FSR4_LOG_ERROR("[FSR4 Vulkan] Failed to create history view: %s (%d)", vkResultToString(result), result);
         return false;
     }
     FSR4_LOG_DEBUG("[FSR4 Vulkan] History image and view created");
+
+    if (!createImage(device, physicalDevice, 1, 1, VK_FORMAT_R32_SFLOAT,
+                     VK_IMAGE_TILING_OPTIMAL,
+                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                     defaultExposureImage, defaultExposureMemory)) {
+        FSR4_LOG_ERROR("[FSR4 Vulkan] Failed to create default exposure image");
+        return false;
+    }
+    viewInfo.image = defaultExposureImage;
+    viewInfo.format = VK_FORMAT_R32_SFLOAT;
+    result = vkCreateImageView(device, &viewInfo, nullptr, &defaultExposureView);
+    if (result != VK_SUCCESS) {
+        FSR4_LOG_ERROR("[FSR4 Vulkan] Failed to create default exposure view: %s (%d)", vkResultToString(result), result);
+        return false;
+    }
 
     isValid = true;
     FSR4_LOG_INFO("[FSR4 Vulkan] Internal resources initialized for %ux%u", width, height);
@@ -919,18 +969,23 @@ void VulkanBackendImpl::shutdown() {
     // Destroy pipeline cache
     destroyPipelineCache();
 
-    if (computeCommandPool != VK_NULL_HANDLE) {
-        vkDestroyCommandPool(device, computeCommandPool, nullptr);
-        computeCommandPool = VK_NULL_HANDLE;
+    VkCommandPool graphicsPool = graphicsCommandPool;
+    VkCommandPool computePool = computeCommandPool;
+    VkCommandPool asyncPool = asyncComputeCommandPool;
+    if (ownsComputeCommandPool && computePool != VK_NULL_HANDLE && computePool != graphicsPool) {
+        vkDestroyCommandPool(device, computePool, nullptr);
     }
-    if (graphicsCommandPool != VK_NULL_HANDLE) {
-        vkDestroyCommandPool(device, graphicsCommandPool, nullptr);
-        graphicsCommandPool = VK_NULL_HANDLE;
+    if (ownsGraphicsCommandPool && graphicsPool != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(device, graphicsPool, nullptr);
     }
-    if (asyncComputeCommandPool != VK_NULL_HANDLE && asyncComputeCommandPool != graphicsCommandPool) {
-        vkDestroyCommandPool(device, asyncComputeCommandPool, nullptr);
-        asyncComputeCommandPool = VK_NULL_HANDLE;
+    if (asyncPool != VK_NULL_HANDLE && asyncPool != graphicsPool && asyncPool != computePool) {
+        vkDestroyCommandPool(device, asyncPool, nullptr);
     }
+    graphicsCommandPool = VK_NULL_HANDLE;
+    computeCommandPool = VK_NULL_HANDLE;
+    asyncComputeCommandPool = VK_NULL_HANDLE;
+    ownsGraphicsCommandPool = true;
+    ownsComputeCommandPool = true;
 
     initialized = false;
     device = VK_NULL_HANDLE;
@@ -1038,6 +1093,7 @@ bool VulkanBackendImpl::initialize(framegen::vulkan::VulkanContext* vkContext) {
         }
     } else {
         computeCommandPool = graphicsCommandPool;
+        ownsComputeCommandPool = false;
     }
 
     // Create async compute command pool if we have a dedicated async compute queue
@@ -1183,6 +1239,8 @@ bool VulkanBackendImpl::initializeRaw(VkDevice inDevice, VkPhysicalDevice inPhys
     if (inCommandPool != VK_NULL_HANDLE) {
         graphicsCommandPool = inCommandPool;
         computeCommandPool = inCommandPool;
+        ownsGraphicsCommandPool = false;
+        ownsComputeCommandPool = false;
     } else {
         VkCommandPoolCreateInfo poolInfo = {};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1195,6 +1253,7 @@ bool VulkanBackendImpl::initializeRaw(VkDevice inDevice, VkPhysicalDevice inPhys
             return false;
         }
         computeCommandPool = graphicsCommandPool;
+        ownsComputeCommandPool = false;
     }
 
     // Create async compute command pool if we have a dedicated async compute queue
@@ -1251,23 +1310,23 @@ bool VulkanBackendImpl::initializeRaw(VkDevice inDevice, VkPhysicalDevice inPhys
     return true;
 }
 
-bool VulkanBackendImpl::acquireAsyncComputeQueue(VkPhysicalDevice physicalDevice, VkDevice device) {
-    if (physicalDevice == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
+bool VulkanBackendImpl::acquireAsyncComputeQueue(VkPhysicalDevice physicalDeviceIn, VkDevice deviceIn) {
+    if (physicalDeviceIn == VK_NULL_HANDLE || deviceIn == VK_NULL_HANDLE) {
         return false;
     }
 
     // First try to find a dedicated compute-only queue (true async compute)
     uint32_t queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDeviceIn, &queueFamilyCount, nullptr);
     std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, queueFamilies.data());
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDeviceIn, &queueFamilyCount, queueFamilies.data());
 
     // First pass: look for a compute-only queue (no graphics)
     for (uint32_t i = 0; i < queueFamilyCount; i++) {
         if ((queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
             !(queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
             asyncComputeQueueFamilyIndex = i;
-            vkGetDeviceQueue(device, i, 0, &asyncComputeQueue);
+            vkGetDeviceQueue(deviceIn, i, 0, &asyncComputeQueue);
             FSR4_LOG_INFO("[FSR4 Vulkan] Found dedicated async compute queue on family %u", i);
             return true;
         }
@@ -1279,7 +1338,7 @@ bool VulkanBackendImpl::acquireAsyncComputeQueue(VkPhysicalDevice physicalDevice
             (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
             i != graphicsQueueFamily) {
             asyncComputeQueueFamilyIndex = i;
-            vkGetDeviceQueue(device, i, 0, &asyncComputeQueue);
+            vkGetDeviceQueue(deviceIn, i, 0, &asyncComputeQueue);
             FSR4_LOG_INFO("[FSR4 Vulkan] Found async compute queue on family %u (separate from graphics)", i);
             return true;
         }
@@ -1447,70 +1506,27 @@ bool VulkanBackendImpl::savePipelineCache(const char* cachePath) {
 }
 
 bool VulkanBackendImpl::createDescriptorSetLayout() {
-    // FSR4 Resource Identifiers (from ffx_fsr4upscaler_resources.h)
-    // SRV bindings (t0-t23)
-    VkDescriptorSetLayoutBinding srvBindings[] = {
-        {1,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // INPUT_COLOR
-        {2,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // INPUT_MOTION_VECTORS
-        {3,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // INPUT_DEPTH
-        {4,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // INPUT_EXPOSURE
-        {5,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // AUTO_EXPOSURE
-        {6,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // SPD_ATOMIC_COUNT
-        {7,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // SPD_MIP5
-        {8,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // LUMA_0
-        {9,  VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // LUMA_1
-        {10, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_OUTPUT
-        {11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RCAS_OUTPUT
-        {12, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // FINAL_OUTPUT
-        {13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RECURRENT
-        {14, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // HISTORY
-        {15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // HISTORY_REPROJECTED
-        {16, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RCAS_TEMP
-        {17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // INTERNAL_DEFAULT_EXPOSURE
-        {18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_BIND_SRV_BUFFER_NHWC_INPUTS
-        {19, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_BIND_SRV_BUFFER_FUSED_QUANTIZED
-        {20, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_BIND_SRV_INITIALIZER_BUFFER
-        {21, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_BIND_SRV_INITIALIZER_STAGING
-        {22, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_BIND_SRV_SCRATCH_BUFFER
-        {23, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // DEBUG_INFORMATION
-        {24, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RESULT_COLOR
-    };
-
-    // UAV bindings (u0-u11)
-    VkDescriptorSetLayoutBinding uavBindings[] = {
-        {0,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RCAS_TEMP
-        {1,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // MLSR_OUTPUT
-        {2,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // FINAL_OUTPUT
-        {3,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RCAS_OUTPUT
-        {4,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RECURRENT
-        {5,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // HISTORY
-        {6,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // HISTORY_REPROJECTED
-        {7,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // AUTO_EXPOSURE
-        {8,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // SPD_ATOMIC_COUNT
-        {9,  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // SPD_MIP5
-        {10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // DEBUG_INFORMATION
-        {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // ScratchBuffer
-    };
-
-    // CBV bindings (b0-b4)
-    VkDescriptorSetLayoutBinding cbvBindings[] = {
-        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // FSR4UPSCALER
-        {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // AUTOEXPOSURE
-        {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // SPD_AUTOEXPOSURE
-        {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RCAS
-        {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // PASS_WEIGHTS
+    // Project-owned fsr4_ai_upscale.comp contract. All images use storage
+    // descriptors because the shader performs explicit imageLoad/imageStore.
+    VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
 
     // Create descriptor pool
     uint32_t maxSets = 16;
-    uint32_t srvCount = sizeof(srvBindings) / sizeof(srvBindings[0]);
-    uint32_t uavCount = sizeof(uavBindings) / sizeof(uavBindings[0]);
-    uint32_t cbvCount = sizeof(cbvBindings) / sizeof(cbvBindings[0]);
+    uint32_t bindingCount = sizeof(bindings) / sizeof(bindings[0]);
 
-    std::array<VkDescriptorPoolSize, 3> poolSizes = {
-        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, srvCount * maxSets},
-        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, uavCount * maxSets},
-        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, cbvCount * maxSets},
+    std::array<VkDescriptorPoolSize, 2> poolSizes = {
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8 * maxSets},
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxSets},
     };
 
     VkDescriptorPoolCreateInfo poolInfo = {};
@@ -1525,11 +1541,10 @@ bool VulkanBackendImpl::createDescriptorSetLayout() {
         return false;
     }
 
-    // Create set layouts for SRVs, UAVs, and CBVs
     VkDescriptorSetLayoutCreateInfo srvLayoutInfo = {};
     srvLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    srvLayoutInfo.bindingCount = srvCount;
-    srvLayoutInfo.pBindings = srvBindings;
+    srvLayoutInfo.bindingCount = bindingCount;
+    srvLayoutInfo.pBindings = bindings;
 
     result = vkCreateDescriptorSetLayout(device, &srvLayoutInfo, nullptr, &descriptorSetLayout);
     if (result != VK_SUCCESS) {
@@ -1550,8 +1565,7 @@ bool VulkanBackendImpl::createDescriptorSetLayout() {
         return false;
     }
 
-    FSR4_LOG_INFO("[FSR4 Vulkan] Descriptor set layout created: SRVs=%d, UAVs=%d, CBVs=%d",
-                  srvCount, uavCount, cbvCount);
+    FSR4_LOG_INFO("[FSR4 Vulkan] Descriptor set layout created: bindings=%d", bindingCount);
     return true;
 }
 
@@ -2024,7 +2038,8 @@ bool VulkanBackendImpl::allocateDescriptorSets(VkDescriptorSet& descriptorSet) {
 
 void VulkanBackendImpl::updateDescriptorSet(VkDescriptorSet descriptorSet,
                                            const FSR4InputResources& resources,
-                                           const FSR4InternalResources& internal) {
+                                           const FSR4InternalResources& internal,
+                                           VkBuffer constantsBuffer) {
     if (descriptorSet == VK_NULL_HANDLE) {
         FSR4_LOG_ERROR("[FSR4 Vulkan] updateDescriptorSet: null descriptor set");
         return;
@@ -2083,6 +2098,9 @@ void VulkanBackendImpl::updateDescriptorSet(VkDescriptorSet descriptorSet,
     std::vector<VkDescriptorImageInfo> imageInfos;
     std::vector<VkDescriptorBufferInfo> bufferInfos;
     std::vector<VkWriteDescriptorSet> writes;
+    imageInfos.reserve(8);
+    bufferInfos.reserve(1);
+    writes.reserve(9);
 
     // Helper lambda to add SRV binding
     auto addSampledImage = [&](uint32_t binding, VkImageView view, VkImageLayout layout) {
@@ -2144,47 +2162,38 @@ void VulkanBackendImpl::updateDescriptorSet(VkDescriptorSet descriptorSet,
         writes.push_back(write);
     };
 
-    // SRV bindings (t1-t24)
-    addSampledImage(1, resources.colorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                    // INPUT_COLOR
-    addSampledImage(2, resources.motionVectorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);          // INPUT_MOTION_VECTORS
-    addSampledImage(3, resources.depthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                // INPUT_DEPTH
-    addSampledImage(4, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                      // INPUT_EXPOSURE (optional)
-    addSampledImage(5, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                      // AUTO_EXPOSURE (optional)
-    addSampledImage(8, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                      // LUMA_0
-    addSampledImage(9, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                      // LUMA_1
-    addSampledImage(13, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                     // RECURRENT
-    addSampledImage(14, internal.historyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);              // HISTORY
-    addSampledImage(15, internal.reprojectedView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);          // HISTORY_REPROJECTED
-    addSampledImage(16, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                    // RCAS_TEMP (also UAV)
-    addSampledImage(17, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                    // INTERNAL_DEFAULT_EXPOSURE
-    addSampledImage(23, internal.debugView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                // DEBUG_INFORMATION
-    addSampledImage(24, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                    // RESULT_COLOR
-
-    // UAV bindings (u0-u11)
-    addStorageImage(0, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);                                      // RCAS_TEMP
-    addStorageImage(1, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);                                      // MLSR_OUTPUT
-    addStorageImage(2, resources.outputView, VK_IMAGE_LAYOUT_GENERAL);                                // FINAL_OUTPUT
-    addStorageImage(3, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);                                       // RCAS_OUTPUT
-    addStorageImage(4, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);                                      // RECURRENT (also SRV)
-    addStorageImage(5, internal.historyView, VK_IMAGE_LAYOUT_GENERAL);                                // HISTORY (also SRV)
-    addStorageImage(6, internal.reprojectedView, VK_IMAGE_LAYOUT_GENERAL);                           // HISTORY_REPROJECTED (also SRV)
-    addStorageImage(7, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);                                      // AUTO_EXPOSURE
-    addStorageImage(8, internal.spdAtomicView, VK_IMAGE_LAYOUT_GENERAL);                              // SPD_ATOMIC_COUNT
-    addStorageImage(9, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);                                      // SPD_MIP5
-
-    // MLSR Storage buffers (t18-t22)
-    if (internal.mlsrBuffer && internal.mlsrBuffer->isValid) {
-        addStorageBuffer(18, internal.mlsrBuffer->nhwcInputBuffer, internal.mlsrBuffer->nhwcInputSize);          // MLSR_BIND_SRV_BUFFER_NHWC_INPUTS
-        addStorageBuffer(19, internal.mlsrBuffer->quantizedOutputBuffer, internal.mlsrBuffer->quantizedOutputSize); // MLSR_BIND_SRV_BUFFER_FUSED_QUANTIZED
-        addStorageBuffer(20, internal.mlsrBuffer->initializerBuffer, internal.mlsrBuffer->initializerSize);     // MLSR_BIND_SRV_INITIALIZER_BUFFER
-        addStorageBuffer(22, internal.mlsrBuffer->scratchBuffer, internal.mlsrBuffer->scratchSize);             // MLSR_BIND_SRV_SCRATCH_BUFFER
+    if (constantsBuffer == VK_NULL_HANDLE) {
+        FSR4_LOG_ERROR("[FSR4 Vulkan] updateDescriptorSet: null constants buffer");
+        return;
     }
+    VkDescriptorBufferInfo constantInfo = {};
+    constantInfo.buffer = constantsBuffer;
+    constantInfo.offset = 0;
+    constantInfo.range = VK_WHOLE_SIZE;
+    VkWriteDescriptorSet constantWrite = {};
+    constantWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    constantWrite.dstSet = descriptorSet;
+    constantWrite.dstBinding = 0;
+    constantWrite.descriptorCount = 1;
+    constantWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    constantWrite.pBufferInfo = &constantInfo;
+    writes.push_back(constantWrite);
+
+    addStorageImage(1, resources.colorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    addStorageImage(2, resources.motionVectorView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    addStorageImage(3, resources.depthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    addStorageImage(4, resources.exposureView != VK_NULL_HANDLE ? resources.exposureView : internal.defaultExposureView,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    addStorageImage(5, resources.reactiveMaskView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    addStorageImage(6, resources.transparencyMaskView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    addStorageImage(7, resources.outputView, VK_IMAGE_LAYOUT_GENERAL);
+    addStorageImage(8, internal.historyView, VK_IMAGE_LAYOUT_GENERAL);
 
     // Update all descriptors at once
     if (!writes.empty()) {
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
-        FSR4_LOG_DEBUG("[FSR4 Vulkan] Descriptor set updated: %zu SRVs, %zu UAVs, %zu buffers",
-                          imageInfos.size(), writes.size() - bufferInfos.size(), bufferInfos.size());
+        FSR4_LOG_DEBUG("[FSR4 Vulkan] Descriptor set updated: images=%zu writes=%zu",
+                          imageInfos.size(), writes.size());
     } else {
         FSR4_LOG_WARN("[FSR4 Vulkan] updateDescriptorSet: no descriptors to update");
     }
@@ -2282,10 +2291,10 @@ void VulkanBackendImpl::endAndSubmitCommandBuffer(VkCommandBuffer cmd) {
         }
         vkDestroyFence(device, submitFence, nullptr);
     } else {
-        VkFenceCreateInfo fenceInfo = {};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFenceCreateInfo fallbackFenceInfo = {};
+        fallbackFenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         VkFence fence = VK_NULL_HANDLE;
-        vkCreateFence(device, &fenceInfo, nullptr, &fence);
+        vkCreateFence(device, &fallbackFenceInfo, nullptr, &fence);
         vkQueueSubmit(graphicsQueue, 0, nullptr, fence);
         vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
         vkDestroyFence(device, fence, nullptr);

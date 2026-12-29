@@ -5,6 +5,13 @@
 // g_depthInverted/Infinite, g_resetHistory) instead of using hardcoded values.
 #include <gtest/gtest.h>
 
+#if defined(_MSC_VER)
+// This test intentionally exercises the deprecated global mirrors; without the
+// suppression the deprecated-declaration warning would fail the /WX build.
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+
 #include "fsr3_globals.h"
 
 namespace {
@@ -104,3 +111,7 @@ TEST_F(FSR3SDKFieldSyncTest, SharpnessPositiveEnablesSharpening) {
 }
 
 } // namespace
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif

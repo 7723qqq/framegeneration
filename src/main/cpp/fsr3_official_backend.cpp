@@ -75,17 +75,6 @@ static const char* FfxErrorToString(ffxReturnCode_t error) {
     }
 }
 
-static FfxApiUpscaleQualityMode convertQualityMode(int qualityMode) {
-    switch (qualityMode) {
-        case 0: return FFX_UPSCALE_QUALITY_MODE_ULTRA_PERFORMANCE;
-        case 1: return FFX_UPSCALE_QUALITY_MODE_PERFORMANCE;
-        case 2: return FFX_UPSCALE_QUALITY_MODE_BALANCED;
-        case 3: return FFX_UPSCALE_QUALITY_MODE_QUALITY;
-        case 4: return FFX_UPSCALE_QUALITY_MODE_QUALITY;
-        default: return FFX_UPSCALE_QUALITY_MODE_QUALITY;
-    }
-}
-
 static FfxApiSurfaceFormat convertVkFormatToSurfaceFormat(VkFormat format) {
     switch (format) {
         case VK_FORMAT_R8G8B8A8_UNORM: return FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;

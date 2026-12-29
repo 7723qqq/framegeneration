@@ -66,6 +66,7 @@ public class OptimizedFSRConfig {
     // =========================================================================
 
     public static final int VK_FORMAT_R8G8B8A8_UNORM = 37;
+    public static final int VK_FORMAT_R8_UNORM = 9;
     // Debt fix: was 45 (actually B8G8R8A8_SNORM, a color format incompatible
     // with DEPTH_STENCIL_ATTACHMENT usage — vkCreateImage always failed).
     // 126 = VK_FORMAT_D32_SFLOAT, which supports depth attachment usage and
@@ -86,6 +87,8 @@ public class OptimizedFSRConfig {
     private long vkSharedOutputImage = 0;
     private long vkSharedDepthImage = 0;
     private long vkSharedMotionImage = 0;
+    private long vkSharedReactiveImage = 0;
+    private long vkSharedTransparencyImage = 0;
     private long vkRenderCompleteSemaphore = 0;
     private long vkFSRCompleteSemaphore = 0;
 
@@ -97,6 +100,8 @@ public class OptimizedFSRConfig {
     private int glOutputTexture = 0;
     private int glDepthTexture = 0;
     private int glMotionTexture = 0;
+    private int glReactiveTexture = 0;
+    private int glTransparencyTexture = 0;
     private int glRenderCompleteSemaphore = 0;
     private int glFSRCompleteSemaphore = 0;
 
@@ -374,12 +379,44 @@ public class OptimizedFSRConfig {
         this.vkSharedMotionImage = vkSharedMotionImage;
     }
 
+    public long getVkSharedReactiveImage() {
+        return vkSharedReactiveImage;
+    }
+
+    public void setVkSharedReactiveImage(long value) {
+        vkSharedReactiveImage = value;
+    }
+
+    public long getVkSharedTransparencyImage() {
+        return vkSharedTransparencyImage;
+    }
+
+    public void setVkSharedTransparencyImage(long value) {
+        vkSharedTransparencyImage = value;
+    }
+
     public int getGlMotionTexture() {
         return glMotionTexture;
     }
 
     public void setGlMotionTexture(int glMotionTexture) {
         this.glMotionTexture = glMotionTexture;
+    }
+
+    public int getGlReactiveTexture() {
+        return glReactiveTexture;
+    }
+
+    public void setGlReactiveTexture(int value) {
+        glReactiveTexture = value;
+    }
+
+    public int getGlTransparencyTexture() {
+        return glTransparencyTexture;
+    }
+
+    public void setGlTransparencyTexture(int value) {
+        glTransparencyTexture = value;
     }
 
     public long getVkRenderCompleteSemaphore() {

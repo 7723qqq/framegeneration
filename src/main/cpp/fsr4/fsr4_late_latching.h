@@ -19,6 +19,10 @@ namespace vulkan {
  *
  * Uses alignas(64) to ensure cache line alignment for atomic operations.
  */
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324)  // Intentional 64-byte alignment causes tail padding
+#endif
 struct LateLatchData {
     // Frame tracking
     std::atomic<uint64_t> frameId{0};
@@ -41,6 +45,9 @@ struct LateLatchData {
     // Padding to prevent false sharing
     uint8_t padding[64];
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 /**
  * Late Latch Manager

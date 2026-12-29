@@ -57,12 +57,12 @@ public class FSR3Validator {
         if (!loaded) {
             FSR3Logger.error("[{}] Native library not loaded", LOG_TAG);
             FSR3Logger.error("  Troubleshooting:");
-            FSR3Logger.error("    1. Check if fsr3_vulkanmod.dll exists");
+            FSR3Logger.error("    1. Check if fsr_native.dll exists");
             FSR3Logger.error("    2. Install VC++ Redistributable");
             FSR3Logger.error("    3. Verify Vulkan runtime installed");
             FSR3Logger.error("    4. Check GPU drivers");
             FSR3Logger.error("  Solutions:");
-            FSR3Logger.error("    - Place fsr3_vulkanmod.dll in mods folder");
+            FSR3Logger.error("    - Place fsr_native.dll in mods folder");
             FSR3Logger.error("    - Install VC++ Redistributable: {}", FSR3Constants.VC_REDIST_DOWNLOAD_URL);
             FSR3Logger.error("    - Update GPU drivers");
         } else {

@@ -407,7 +407,7 @@ void ReactiveMaskGenerator::ClearMask(VkCommandBuffer commandBuffer) {
     TransitionImageLayout(commandBuffer, maskTexture_.image,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    std::fill(cpuMaskData_.begin(), cpuMaskData_.end(), 0);
+    std::fill(cpuMaskData_.begin(), cpuMaskData_.end(), uint8_t{0});
     reactiveCoverage_ = 0.0f;
 }
 

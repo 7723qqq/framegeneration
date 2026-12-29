@@ -118,7 +118,7 @@
 ## FFX SDK 
 
 ### 
-1. SDK ：`external/FidelityFX-SDK-2.1.1/`
+1. SDK ：历史外部目录已失效；当前唯一版本来源为 `gradle.properties:fidelityfx_sdk_version`。
 2. 
 3.  SDK 
 4. 

@@ -445,6 +445,36 @@ inline void SetPreviousProjMatrix(const float* data) {
     memcpy(g_previousProjMatrix, data, sizeof(float) * 16);
 }
 
+inline bool SetCurrentMVPMatrices(
+    const float* viewData,
+    const float* projData,
+    size_t viewElementCount,
+    size_t projElementCount
+) {
+    if (!viewData || !projData || viewElementCount < 16 || projElementCount < 16) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_mvpMatricesMutex);
+    memcpy(g_currentViewMatrix, viewData, sizeof(float) * 16);
+    memcpy(g_currentProjMatrix, projData, sizeof(float) * 16);
+    return true;
+}
+
+inline bool SetPreviousMVPMatrices(
+    const float* viewData,
+    const float* projData,
+    size_t viewElementCount,
+    size_t projElementCount
+) {
+    if (!viewData || !projData || viewElementCount < 16 || projElementCount < 16) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_mvpMatricesMutex);
+    memcpy(g_previousViewMatrix, viewData, sizeof(float) * 16);
+    memcpy(g_previousProjMatrix, projData, sizeof(float) * 16);
+    return true;
+}
+
 inline void GetCurrentViewMatrix(float* out) {
     std::lock_guard<std::mutex> lock(g_mvpMatricesMutex);
     memcpy(out, g_currentViewMatrix, sizeof(float) * 16);

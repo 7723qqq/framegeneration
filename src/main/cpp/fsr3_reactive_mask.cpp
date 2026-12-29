@@ -9,41 +9,6 @@
 #define REACTIVE_MASK_LOG_ERROR(fmt, ...) printf("[ReactiveMask Error] " fmt "\n", ##__VA_ARGS__)
 #define REACTIVE_MASK_LOG_WARN(fmt, ...)  printf("[ReactiveMask Warn] " fmt "\n", ##__VA_ARGS__)
 
-static uint32_t FindMemoryType(VkPhysicalDevice physicalDevice, uint32_t typeFilter, VkMemoryPropertyFlags properties) {
-    if (physicalDevice == VK_NULL_HANDLE) {
-        printf("[ReactiveMask] FindMemoryType: physicalDevice is VK_NULL_HANDLE\n");
-        return UINT32_MAX;
-    }
-
-    VkPhysicalDeviceMemoryProperties memProperties;
-    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
-
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-        if ((typeFilter & (1 << i)) &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            printf("[ReactiveMask] : %u\n", i);
-            return i;
-        }
-    }
-
-    printf("[ReactiveMask] :  (typeFilter=0x%X, properties=0x%X)\n", 
-           typeFilter, properties);
-    return UINT32_MAX;
-}
-
-static float CalculateAlphaFromColor(float r, float g, float b, float a) {
-    return 1.0f - a;
-}
-
-static float CalculateDepthDiscontinuity(
-    float centerDepth,
-    float neighborDepth,
-    float threshold = 0.01f
-) {
-    float diff = std::abs(centerDepth - neighborDepth);
-    return diff > threshold ? 1.0f : 0.0f;
-}
-
 bool ReactiveMaskGenerator::Initialize(
     uint32_t width,
     uint32_t height,
@@ -88,8 +53,7 @@ bool ReactiveMaskGenerator::Initialize(
     VkMemoryRequirements memRequirements;
     vkGetImageMemoryRequirements(device_, reactiveMaskImage_, &memRequirements);
 
-    uint32_t memoryTypeIndex = ::FindMemoryType(
-        physicalDevice_,
+    uint32_t memoryTypeIndex = FindMemoryType(
         memRequirements.memoryTypeBits,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
     );

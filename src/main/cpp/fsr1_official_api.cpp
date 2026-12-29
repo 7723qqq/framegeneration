@@ -15,6 +15,8 @@
 #include "fsr3_vulkan_backend.h"
 #include "fsr1_upscale.h"
 
+#include <cmath>
+#include <limits>
 #include <mutex>
 
 #define LOG_TAG "FSR1Official"
@@ -530,13 +532,25 @@ Java_com_framegeneration_fsr3_FSR1Native_nativeUpscaleFSR1(
 #ifdef FSR1_OPENGL_SUPPORT
 
 #include <GL/gl.h>
-#include <GL/glext.h>
 #include "ffx_opengl_backend.h"
+
+#ifndef GL_DRAW_FRAMEBUFFER_BINDING
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
+#endif
+#ifndef GL_READ_FRAMEBUFFER_BINDING
+#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
+#endif
+#ifndef GL_CURRENT_PROGRAM
+#define GL_CURRENT_PROGRAM 0x8B8D
+#endif
 
 static bool g_fsr1GLInitialized = false;
 static GLuint g_fsr1Program = 0;
 static GLuint g_fsr1VAO = 0;
+static GLuint g_fsr1VBO = 0;
 static GLuint g_fsr1FBO = 0;
+static GLuint g_fsr1ReadFBO = 0;
+static std::mutex g_fsr1GLMutex;
 
 static bool InitializeGLFunctions() {
     if (g_fsr1GLInitialized) return true;
@@ -592,14 +606,20 @@ void main() {
 }
 )";
 
+static void CleanupFSR1GL();
+
 static bool CreateFSR1Program() {
     GLuint vs = FSR3OpenGL::GLExtensions::glCreateShader(GL_VERTEX_SHADER);
+    if (vs == 0) {
+        LOG_ERROR("FSR1 vertex shader creation failed");
+        return false;
+    }
     FSR3OpenGL::GLExtensions::glShaderSource(vs, 1, &kFSR1VertexShader, nullptr);
     FSR3OpenGL::GLExtensions::glCompileShader(vs);
-    GLint compiled;
+    GLint compiled = GL_FALSE;
     FSR3OpenGL::GLExtensions::glGetShaderiv(vs, GL_COMPILE_STATUS, &compiled);
     if (!compiled) {
-        char info[512];
+        char info[512] = {};
         FSR3OpenGL::GLExtensions::glGetShaderInfoLog(vs, 512, nullptr, info);
         LOG_ERROR("FSR1 vertex shader compile failed: %s", info);
         FSR3OpenGL::GLExtensions::glDeleteShader(vs);
@@ -607,11 +627,16 @@ static bool CreateFSR1Program() {
     }
 
     GLuint fs = FSR3OpenGL::GLExtensions::glCreateShader(GL_FRAGMENT_SHADER);
+    if (fs == 0) {
+        LOG_ERROR("FSR1 fragment shader creation failed");
+        FSR3OpenGL::GLExtensions::glDeleteShader(vs);
+        return false;
+    }
     FSR3OpenGL::GLExtensions::glShaderSource(fs, 1, &kFSR1FragmentShader, nullptr);
     FSR3OpenGL::GLExtensions::glCompileShader(fs);
     FSR3OpenGL::GLExtensions::glGetShaderiv(fs, GL_COMPILE_STATUS, &compiled);
     if (!compiled) {
-        char info[512];
+        char info[512] = {};
         FSR3OpenGL::GLExtensions::glGetShaderInfoLog(fs, 512, nullptr, info);
         LOG_ERROR("FSR1 fragment shader compile failed: %s", info);
         FSR3OpenGL::GLExtensions::glDeleteShader(vs);
@@ -620,6 +645,12 @@ static bool CreateFSR1Program() {
     }
 
     g_fsr1Program = FSR3OpenGL::GLExtensions::glCreateProgram();
+    if (g_fsr1Program == 0) {
+        LOG_ERROR("FSR1 program creation failed");
+        FSR3OpenGL::GLExtensions::glDeleteShader(vs);
+        FSR3OpenGL::GLExtensions::glDeleteShader(fs);
+        return false;
+    }
     FSR3OpenGL::GLExtensions::glAttachShader(g_fsr1Program, vs);
     FSR3OpenGL::GLExtensions::glAttachShader(g_fsr1Program, fs);
     FSR3OpenGL::GLExtensions::glLinkProgram(g_fsr1Program);
@@ -627,41 +658,46 @@ static bool CreateFSR1Program() {
     FSR3OpenGL::GLExtensions::glDeleteShader(vs);
     FSR3OpenGL::GLExtensions::glDeleteShader(fs);
 
-    GLint linked;
+    GLint linked = GL_FALSE;
     FSR3OpenGL::GLExtensions::glGetProgramiv(g_fsr1Program, GL_LINK_STATUS, &linked);
     if (!linked) {
-        char info[512];
+        char info[512] = {};
         FSR3OpenGL::GLExtensions::glGetProgramInfoLog(g_fsr1Program, 512, nullptr, info);
         LOG_ERROR("FSR1 program link failed: %s", info);
-        FSR3OpenGL::GLExtensions::glDeleteProgram(g_fsr1Program);
-        g_fsr1Program = 0;
+        CleanupFSR1GL();
         return false;
     }
 
-    GLfloat quadVerts[] = {
+    const GLfloat quadVerts[] = {
         -1.0f, -1.0f, 0.0f, 0.0f,
          1.0f, -1.0f, 1.0f, 0.0f,
          1.0f,  1.0f, 1.0f, 1.0f,
         -1.0f,  1.0f, 0.0f, 1.0f
     };
-    GLuint vbo;
-    FSR3OpenGL::GLExtensions::glGenBuffers(1, &vbo);
-    FSR3OpenGL::GLExtensions::glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    FSR3OpenGL::GLExtensions::glBufferData(GL_ARRAY_BUFFER, sizeof(quadVerts), quadVerts, GL_STATIC_DRAW);
+    GLint oldVAO = 0;
+    GLint oldArrayBuffer = 0;
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVAO);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldArrayBuffer);
 
+    FSR3OpenGL::GLExtensions::glGenBuffers(1, &g_fsr1VBO);
     FSR3OpenGL::GLExtensions::glGenVertexArrays(1, &g_fsr1VAO);
+    if (g_fsr1VBO == 0 || g_fsr1VAO == 0) {
+        LOG_ERROR("FSR1 quad allocation failed");
+        FSR3OpenGL::GLExtensions::glBindVertexArray(static_cast<GLuint>(oldVAO));
+        FSR3OpenGL::GLExtensions::glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(oldArrayBuffer));
+        CleanupFSR1GL();
+        return false;
+    }
+
+    FSR3OpenGL::GLExtensions::glBindBuffer(GL_ARRAY_BUFFER, g_fsr1VBO);
+    FSR3OpenGL::GLExtensions::glBufferData(GL_ARRAY_BUFFER, sizeof(quadVerts), quadVerts, GL_STATIC_DRAW);
     FSR3OpenGL::GLExtensions::glBindVertexArray(g_fsr1VAO);
     FSR3OpenGL::GLExtensions::glEnableVertexAttribArray(0);
     FSR3OpenGL::GLExtensions::glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (void*)0);
     FSR3OpenGL::GLExtensions::glEnableVertexAttribArray(1);
     FSR3OpenGL::GLExtensions::glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (void*)(2 * sizeof(GLfloat)));
-    FSR3OpenGL::GLExtensions::glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-    GLenum fboStatus = FSR3OpenGL::GLExtensions::glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    if (fboStatus != GL_FRAMEBUFFER_COMPLETE) {
-        LOG_ERROR("FSR1 framebuffer incomplete: 0x%x", fboStatus);
-        return false;
-    }
+    FSR3OpenGL::GLExtensions::glBindVertexArray(static_cast<GLuint>(oldVAO));
+    FSR3OpenGL::GLExtensions::glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(oldArrayBuffer));
 
     LOG_INFO("FSR1 program created successfully");
     return true;
@@ -676,9 +712,17 @@ static void CleanupFSR1GL() {
         FSR3OpenGL::GLExtensions::glDeleteVertexArrays(1, &g_fsr1VAO);
         g_fsr1VAO = 0;
     }
+    if (g_fsr1VBO) {
+        FSR3OpenGL::GLExtensions::glDeleteBuffers(1, &g_fsr1VBO);
+        g_fsr1VBO = 0;
+    }
     if (g_fsr1FBO) {
         FSR3OpenGL::GLExtensions::glDeleteFramebuffers(1, &g_fsr1FBO);
         g_fsr1FBO = 0;
+    }
+    if (g_fsr1ReadFBO) {
+        FSR3OpenGL::GLExtensions::glDeleteFramebuffers(1, &g_fsr1ReadFBO);
+        g_fsr1ReadFBO = 0;
     }
 }
 
@@ -696,71 +740,114 @@ Java_com_framegeneration_fsr3_FSR1Native_nativeUpscaleOpenGL(
 
     (void)env; (void)clazz;
 
-    if (inputTexture == 0 || outputTexture == 0) {
+    if (inputTexture <= 0 || outputTexture <= 0 || inputTexture == outputTexture ||
+        inputTexture > static_cast<jlong>(std::numeric_limits<GLuint>::max()) ||
+        outputTexture > static_cast<jlong>(std::numeric_limits<GLuint>::max())) {
         LOG_ERROR("nativeUpscaleOpenGL: invalid texture IDs");
         return JNI_FALSE;
     }
+    if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0 ||
+        !std::isfinite(sharpness) || sharpness < 0.0f || sharpness > 2.0f) {
+        LOG_ERROR("nativeUpscaleOpenGL: invalid dimensions or sharpness");
+        return JNI_FALSE;
+    }
 
+    std::lock_guard<std::mutex> lock(g_fsr1GLMutex);
     if (!InitializeGLFunctions()) {
         LOG_ERROR("nativeUpscaleOpenGL: failed to initialize GL functions");
         return JNI_FALSE;
     }
-
-    if (g_fsr1Program == 0) {
-        if (!CreateFSR1Program()) {
-            LOG_ERROR("nativeUpscaleOpenGL: failed to create FSR1 program");
-            return JNI_FALSE;
-        }
+    if (g_fsr1Program == 0 && !CreateFSR1Program()) {
+        LOG_ERROR("nativeUpscaleOpenGL: failed to create FSR1 program");
+        return JNI_FALSE;
     }
 
-    GLuint inputTex = static_cast<GLuint>(inputTexture);
-    GLuint outputTex = static_cast<GLuint>(outputTexture);
-
-    GLint oldFBO;
-    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFBO);
-    GLint oldViewport[4];
+    const GLuint inputTex = static_cast<GLuint>(inputTexture);
+    const GLuint outputTex = static_cast<GLuint>(outputTexture);
+    GLint oldDrawFBO = 0;
+    GLint oldReadFBO = 0;
+    GLint oldViewport[4] = {};
+    GLint oldProgram = 0;
+    GLint oldVAO = 0;
+    GLint oldActiveTexture = 0;
+    GLint oldTexture = 0;
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFBO);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFBO);
     FSR3OpenGL::GLExtensions::glGetIntegerv(GL_VIEWPORT, oldViewport);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_CURRENT_PROGRAM, &oldProgram);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVAO);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_ACTIVE_TEXTURE, &oldActiveTexture);
+    FSR3OpenGL::GLExtensions::glActiveTexture(GL_TEXTURE0);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture);
+    const GLboolean oldDepth = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean oldBlend = glIsEnabled(GL_BLEND);
+    const GLboolean oldCull = glIsEnabled(GL_CULL_FACE);
+    const GLboolean oldScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    auto restoreState = [&]() {
+        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(oldDrawFBO));
+        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(oldReadFBO));
+        glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
+        FSR3OpenGL::GLExtensions::glUseProgram(static_cast<GLuint>(oldProgram));
+        FSR3OpenGL::GLExtensions::glBindVertexArray(static_cast<GLuint>(oldVAO));
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(oldTexture));
+        FSR3OpenGL::GLExtensions::glActiveTexture(static_cast<GLenum>(oldActiveTexture));
+        if (oldDepth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+        if (oldBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+        if (oldCull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+        if (oldScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    };
 
     if (g_fsr1FBO == 0) {
         FSR3OpenGL::GLExtensions::glGenFramebuffers(1, &g_fsr1FBO);
     }
-    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_FRAMEBUFFER, g_fsr1FBO);
-    FSR3OpenGL::GLExtensions::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outputTex, 0);
-
-    GLenum fboStatus = FSR3OpenGL::GLExtensions::glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (g_fsr1FBO == 0) {
+        LOG_ERROR("nativeUpscaleOpenGL: failed to create FBO");
+        restoreState();
+        return JNI_FALSE;
+    }
+    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fsr1FBO);
+    FSR3OpenGL::GLExtensions::glFramebufferTexture2D(
+        GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outputTex, 0);
+    const GLenum fboStatus = FSR3OpenGL::GLExtensions::glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
     if (fboStatus != GL_FRAMEBUFFER_COMPLETE) {
         LOG_ERROR("nativeUpscaleOpenGL: FBO incomplete: 0x%x", fboStatus);
-        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_FRAMEBUFFER, oldFBO);
-        glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
+        restoreState();
         return JNI_FALSE;
     }
 
     glViewport(0, 0, dstWidth, dstHeight);
-    glClear(GL_COLOR_BUFFER_BIT);
-
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
     FSR3OpenGL::GLExtensions::glUseProgram(g_fsr1Program);
-
-    FSR3OpenGL::GLExtensions::glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTex);
 
-    GLint inputTexLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uInputTexture");
-    GLint inputSizeLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uInputSize");
-    GLint outputSizeLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uOutputSize");
-    GLint sharpnessLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uSharpness");
+    const GLint inputTexLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uInputTexture");
+    const GLint inputSizeLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uInputSize");
+    const GLint outputSizeLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uOutputSize");
+    const GLint sharpnessLoc = FSR3OpenGL::GLExtensions::glGetUniformLocation(g_fsr1Program, "uSharpness");
+    if (inputTexLoc < 0 || inputSizeLoc < 0 || outputSizeLoc < 0 || sharpnessLoc < 0) {
+        LOG_ERROR("nativeUpscaleOpenGL: required shader uniform is missing");
+        restoreState();
+        return JNI_FALSE;
+    }
 
+    while (glGetError() != GL_NO_ERROR) {}
     FSR3OpenGL::GLExtensions::glUniform1i(inputTexLoc, 0);
     FSR3OpenGL::GLExtensions::glUniform2f(inputSizeLoc, static_cast<GLfloat>(srcWidth), static_cast<GLfloat>(srcHeight));
     FSR3OpenGL::GLExtensions::glUniform2f(outputSizeLoc, static_cast<GLfloat>(dstWidth), static_cast<GLfloat>(dstHeight));
     FSR3OpenGL::GLExtensions::glUniform1f(sharpnessLoc, sharpness);
-
     FSR3OpenGL::GLExtensions::glBindVertexArray(g_fsr1VAO);
     glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+    const GLenum drawError = glGetError();
+    restoreState();
 
-    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_FRAMEBUFFER, oldFBO);
-    glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
-
-    glBindTexture(GL_TEXTURE_2D, 0);
-
+    if (drawError != GL_NO_ERROR) {
+        LOG_ERROR("nativeUpscaleOpenGL: GL dispatch failed: 0x%x", drawError);
+        return JNI_FALSE;
+    }
     LOG_DEBUG("nativeUpscaleOpenGL: %dx%d -> %dx%d (sharpness=%.2f)",
               srcWidth, srcHeight, dstWidth, dstHeight, sharpness);
     return JNI_TRUE;
@@ -777,43 +864,67 @@ Java_com_framegeneration_fsr3_FSR1Native_nativeCopyTextureOpenGL(
 
     (void)env; (void)clazz;
 
-    if (inputTexture == 0 || outputTexture == 0) {
-        LOG_ERROR("nativeCopyTextureOpenGL: invalid texture IDs");
+    if (inputTexture <= 0 || outputTexture <= 0 || inputTexture == outputTexture ||
+        inputTexture > static_cast<jlong>(std::numeric_limits<GLuint>::max()) ||
+        outputTexture > static_cast<jlong>(std::numeric_limits<GLuint>::max()) ||
+        width <= 0 || height <= 0) {
+        LOG_ERROR("nativeCopyTextureOpenGL: invalid texture IDs or dimensions");
         return JNI_FALSE;
     }
 
+    std::lock_guard<std::mutex> lock(g_fsr1GLMutex);
     if (!InitializeGLFunctions()) {
         LOG_ERROR("nativeCopyTextureOpenGL: failed to initialize GL functions");
         return JNI_FALSE;
     }
 
-    GLuint inputTex = static_cast<GLuint>(inputTexture);
-    GLuint outputTex = static_cast<GLuint>(outputTexture);
-
-    GLint oldFBO;
-    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFBO);
-    GLint oldViewport[4];
-    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_VIEWPORT, oldViewport);
+    const GLuint inputTex = static_cast<GLuint>(inputTexture);
+    const GLuint outputTex = static_cast<GLuint>(outputTexture);
+    GLint oldDrawFBO = 0;
+    GLint oldReadFBO = 0;
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFBO);
+    FSR3OpenGL::GLExtensions::glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFBO);
 
     if (g_fsr1FBO == 0) {
         FSR3OpenGL::GLExtensions::glGenFramebuffers(1, &g_fsr1FBO);
     }
+    if (g_fsr1ReadFBO == 0) {
+        FSR3OpenGL::GLExtensions::glGenFramebuffers(1, &g_fsr1ReadFBO);
+    }
+    if (g_fsr1FBO == 0 || g_fsr1ReadFBO == 0) {
+        LOG_ERROR("nativeCopyTextureOpenGL: failed to create framebuffer");
+        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(oldDrawFBO));
+        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(oldReadFBO));
+        return JNI_FALSE;
+    }
+
     FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fsr1FBO);
-    FSR3OpenGL::GLExtensions::glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outputTex, 0);
+    FSR3OpenGL::GLExtensions::glFramebufferTexture2D(
+        GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outputTex, 0);
+    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, g_fsr1ReadFBO);
+    FSR3OpenGL::GLExtensions::glFramebufferTexture2D(
+        GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, inputTex, 0);
 
-    glBindTexture(GL_TEXTURE_2D, inputTex);
-    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    FSR3OpenGL::GLExtensions::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, inputTex, 0);
+    const GLenum drawStatus = FSR3OpenGL::GLExtensions::glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+    const GLenum readStatus = FSR3OpenGL::GLExtensions::glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+    if (drawStatus != GL_FRAMEBUFFER_COMPLETE || readStatus != GL_FRAMEBUFFER_COMPLETE) {
+        LOG_ERROR("nativeCopyTextureOpenGL: incomplete FBO draw=0x%x read=0x%x", drawStatus, readStatus);
+        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(oldDrawFBO));
+        FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(oldReadFBO));
+        return JNI_FALSE;
+    }
 
-    glViewport(0, 0, width, height);
-    FSR3OpenGL::GLExtensions::glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    while (glGetError() != GL_NO_ERROR) {}
+    FSR3OpenGL::GLExtensions::glBlitFramebuffer(
+        0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    const GLenum blitError = glGetError();
+    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(oldDrawFBO));
+    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(oldReadFBO));
 
-    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_READ_FRAMEBUFFER, oldFBO);
-    FSR3OpenGL::GLExtensions::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
-
-    glBindTexture(GL_TEXTURE_2D, 0);
-
+    if (blitError != GL_NO_ERROR) {
+        LOG_ERROR("nativeCopyTextureOpenGL: glBlitFramebuffer failed: 0x%x", blitError);
+        return JNI_FALSE;
+    }
     LOG_DEBUG("nativeCopyTextureOpenGL: %dx%d", width, height);
     return JNI_TRUE;
 }
@@ -823,6 +934,7 @@ Java_com_framegeneration_fsr3_FSR1Native_nativeCleanupOpenGL(
     JNIEnv* env,
     jclass clazz) {
     (void)env; (void)clazz;
+    std::lock_guard<std::mutex> lock(g_fsr1GLMutex);
     CleanupFSR1GL();
     LOG_INFO("FSR1 OpenGL cleanup complete");
 }

@@ -28,11 +28,12 @@ public final class NativeSync {
         FSR3Native.nativeCleanupSwapChain();
     }
 
-    public void setPresentMode(boolean enabled) {
+    public boolean setPresentMode(boolean enabled) {
         try {
-            FSR3Native.nativeSetPresentMode(enabled);
+            return FSR3Native.nativeSetPresentMode(enabled);
         } catch (UnsatisfiedLinkError e) {
             FSR3Logger.warn("[SyncFacade] setPresentMode native call failed: {}", e.getMessage());
+            return false;
         }
     }
 
@@ -71,15 +72,15 @@ public final class NativeSync {
     }
 
     public long getSharedSemaphoreHandle(long semaphore) {
-        return semaphore;
+        return FSR3Native.getVulkanSharedSemaphoreHandle(semaphore);
     }
 
-    public void signalSemaphore(long semaphore, long signalValue) {
-        FSR3Native.nativeSignalVulkanTimelineSemaphore(semaphore, signalValue);
+    public boolean signalSemaphore(long semaphore, long signalValue) {
+        return FSR3Native.nativeSignalVulkanTimelineSemaphore(semaphore, signalValue);
     }
 
-    public void waitSemaphore(long semaphore, long waitValue, long timeoutNs) {
-        FSR3Native.nativeWaitVulkanTimelineSemaphore(semaphore, waitValue, timeoutNs);
+    public boolean waitSemaphore(long semaphore, long waitValue, long timeoutNs) {
+        return FSR3Native.nativeWaitVulkanTimelineSemaphore(semaphore, waitValue, timeoutNs);
     }
 
     public long getGLTimelineSemaphore() {

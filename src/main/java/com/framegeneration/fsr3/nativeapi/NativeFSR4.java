@@ -1,10 +1,13 @@
 package com.framegeneration.fsr3.nativeapi;
 
+import com.framegeneration.fsr3.FSR3Native;
+import com.framegeneration.fsr3.fsr4.FSR4Manager;
 import com.framegeneration.fsr3.fsr4.FSR4Pipeline;
 
 /**
  * FSR4 pipeline facade - extracted from FSR3Native.FSR4Facade.
- * Delegates to {@link FSR4Pipeline} for all operations.
+ * Legacy operations delegate to {@link FSR4Pipeline}; complete-frame operations
+ * use the matching FSR3Native facade directly.
  */
 public final class NativeFSR4 {
 
@@ -38,6 +41,22 @@ public final class NativeFSR4 {
         return FSR4Pipeline.executeAIUpscale(colorTexture, outputTexture,
                                              srcWidth, srcHeight,
                                              dstWidth, dstHeight);
+    }
+
+    public boolean initializeZeroCopy(int renderWidth, int renderHeight, int displayWidth, int displayHeight) {
+        return FSR3Native.FSR4Facade.initializeZeroCopy(renderWidth, renderHeight, displayWidth, displayHeight);
+    }
+
+    public boolean cleanupZeroCopy() {
+        return FSR3Native.FSR4Facade.cleanupZeroCopy();
+    }
+
+    public boolean dispatchZeroCopy(FSR4Manager.FrameDescription description) {
+        return FSR3Native.FSR4Facade.dispatchZeroCopy(description);
+    }
+
+    public boolean executeAIUpscale(FSR4Manager.FrameDescription description) {
+        return FSR3Native.FSR4Facade.executeAIUpscale(description);
     }
 
     public long dispatchPipeline(long pipeline, long colorTexture, long outputTexture) {

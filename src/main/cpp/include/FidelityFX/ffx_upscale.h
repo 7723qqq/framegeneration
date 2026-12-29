@@ -125,10 +125,18 @@ struct ffxQueryDescUpscaleGetJitterOffset
     float*             pOutY;
 };
 
-// Query IDs for backwards compatibility with older stubs
+// Query IDs for backwards compatibility with older stubs.
+// Guarded: the SDK header already defines these, and this project-local copy
+// is included alongside it in several translation units.
+#ifndef FFX_API_QUERY_ID_UPSCALE_GET_JITTER_OFFSET
 #define FFX_API_QUERY_ID_UPSCALE_GET_JITTER_OFFSET       FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET
+#endif
+#ifndef FFX_API_QUERY_ID_UPSCALE_GET_RENDER_RESOLUTION
 #define FFX_API_QUERY_ID_UPSCALE_GET_RENDER_RESOLUTION   FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE
+#endif
+#ifndef FFX_API_QUERY_ID_UPSCALE_SUPPORTS_FP8
 #define FFX_API_QUERY_ID_UPSCALE_SUPPORTS_FP8            FFX_API_MAKE_EFFECT_SUB_ID(FFX_API_EFFECT_ID_UPSCALE, 0x0c)
+#endif
 
 // Dispatch: generate reactive mask
 #define FFX_API_DISPATCH_DESC_TYPE_UPSCALE_GENERATEREACTIVEMASK FFX_API_MAKE_EFFECT_SUB_ID(FFX_API_EFFECT_ID_UPSCALE, 0x06)

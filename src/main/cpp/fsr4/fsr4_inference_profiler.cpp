@@ -42,7 +42,7 @@ bool FSRInferenceProfiler::initialize(VkDevice device, VkPhysicalDevice physical
     frameCount_ = frameCount;
 
     // Calculate timestamp period
-    timestampPeriod_ = calculateTimestampPeriod();
+    timestampPeriod_ = static_cast<float>(calculateTimestampPeriod());
 
     // Create query pool for timestamps
     VkQueryPoolCreateInfo poolInfo = {};

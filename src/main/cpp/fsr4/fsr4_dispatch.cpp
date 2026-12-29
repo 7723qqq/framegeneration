@@ -198,6 +198,7 @@ void Dispatcher::shutdown() {
     }
 
     initialized_ = false;
+    historyValid_ = false;
     backend_ = nullptr;
 }
 
@@ -266,9 +267,9 @@ void Dispatcher::destroyConstantsBuffer() {
     }
 }
 
-void Dispatcher::updateConstants(const DispatchParams& params) {
+bool Dispatcher::updateConstants(const DispatchParams& params) {
     if (constantsBuffer_ == VK_NULL_HANDLE || constantsMemory_ == VK_NULL_HANDLE) {
-        return;
+        return false;
     }
 
     FSR4Constants constants = {};
@@ -294,13 +295,20 @@ void Dispatcher::updateConstants(const DispatchParams& params) {
     constants.targetFrameTimeMs = params.targetFrameTimeMs;
     constants.actualFrameTimeMs = params.actualFrameTimeMs;
     constants.viewSpaceToMetersFactor = params.viewSpaceToMetersFactor;
+    constants.preExposure = params.preExposure;
+    constants.hasExposureTexture = params.exposureView != VK_NULL_HANDLE ? 1u : 0u;
+    constants.reset = params.reset ? 1u : 0u;
+    constants.frameIndex = params.frameIndex;
 
     void* data = nullptr;
     VkResult result = vkMapMemory(backend_->device, constantsMemory_, 0, sizeof(constants), 0, &data);
-    if (result == VK_SUCCESS && data != nullptr) {
-        memcpy(data, &constants, sizeof(constants));
-        vkUnmapMemory(backend_->device, constantsMemory_);
+    if (result != VK_SUCCESS || data == nullptr) {
+        FSR4_LOG_ERROR("[FSR4 Dispatch] Failed to map constants buffer: %d", result);
+        return false;
     }
+    memcpy(data, &constants, sizeof(constants));
+    vkUnmapMemory(backend_->device, constantsMemory_);
+    return true;
 }
 
 bool Dispatcher::dispatch(const DispatchParams& params) {
@@ -313,30 +321,73 @@ bool Dispatcher::dispatch(const DispatchParams& params) {
     VkImageView colorView = params.colorView;
     VkImageView depthView = params.depthView;
     VkImageView mvView = params.motionVectorView;
+    VkImageView exposureView = params.exposureView;
+    VkImageView reactiveView = params.reactiveMaskView;
+    VkImageView transparencyView = params.transparencyMaskView;
     VkImageView outputView = params.outputView;
 
     // Temporary views to be destroyed at the end of this function
     std::vector<VkImageView> tempViews;
+    auto destroyTempViews = [&]() {
+        for (VkImageView view : tempViews) {
+            vkDestroyImageView(backend_->device, view, nullptr);
+        }
+    };
 
-    if (colorView == VK_NULL_HANDLE && params.colorImage != VK_NULL_HANDLE) {
-        if (createImageView(backend_->device, params.colorImage, params.colorFormat, VK_IMAGE_ASPECT_COLOR_BIT, colorView)) {
-            tempViews.push_back(colorView);
-        }
+    if (params.colorImage == VK_NULL_HANDLE || params.depthImage == VK_NULL_HANDLE
+            || params.motionVectorImage == VK_NULL_HANDLE || params.reactiveMaskImage == VK_NULL_HANDLE
+            || params.transparencyMaskImage == VK_NULL_HANDLE || params.outputImage == VK_NULL_HANDLE) {
+        FSR4_LOG_ERROR("[FSR4 Dispatch] Incomplete temporal image inputs");
+        return false;
     }
-    if (depthView == VK_NULL_HANDLE && params.depthImage != VK_NULL_HANDLE) {
-        if (createImageView(backend_->device, params.depthImage, params.depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, depthView)) {
-            tempViews.push_back(depthView);
+
+    if (colorView == VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.colorImage, params.colorFormat, VK_IMAGE_ASPECT_COLOR_BIT, colorView)) {
+            return false;
         }
+        tempViews.push_back(colorView);
     }
-    if (mvView == VK_NULL_HANDLE && params.motionVectorImage != VK_NULL_HANDLE) {
-        if (createImageView(backend_->device, params.motionVectorImage, params.motionVectorFormat, VK_IMAGE_ASPECT_COLOR_BIT, mvView)) {
-            tempViews.push_back(mvView);
+    if (depthView == VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.depthImage, params.depthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, depthView)) {
+            destroyTempViews();
+            return false;
         }
+        tempViews.push_back(depthView);
     }
-    if (outputView == VK_NULL_HANDLE && params.outputImage != VK_NULL_HANDLE) {
-        if (createImageView(backend_->device, params.outputImage, params.outputFormat, VK_IMAGE_ASPECT_COLOR_BIT, outputView)) {
-            tempViews.push_back(outputView);
+    if (mvView == VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.motionVectorImage, params.motionVectorFormat, VK_IMAGE_ASPECT_COLOR_BIT, mvView)) {
+            destroyTempViews();
+            return false;
         }
+        tempViews.push_back(mvView);
+    }
+    if (exposureView == VK_NULL_HANDLE && params.exposureImage != VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.exposureImage, params.exposureFormat, VK_IMAGE_ASPECT_COLOR_BIT, exposureView)) {
+            destroyTempViews();
+            return false;
+        }
+        tempViews.push_back(exposureView);
+    }
+    if (reactiveView == VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.reactiveMaskImage, params.reactiveMaskFormat, VK_IMAGE_ASPECT_COLOR_BIT, reactiveView)) {
+            destroyTempViews();
+            return false;
+        }
+        tempViews.push_back(reactiveView);
+    }
+    if (transparencyView == VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.transparencyMaskImage, params.transparencyMaskFormat, VK_IMAGE_ASPECT_COLOR_BIT, transparencyView)) {
+            destroyTempViews();
+            return false;
+        }
+        tempViews.push_back(transparencyView);
+    }
+    if (outputView == VK_NULL_HANDLE) {
+        if (!createImageView(backend_->device, params.outputImage, params.outputFormat, VK_IMAGE_ASPECT_COLOR_BIT, outputView)) {
+            destroyTempViews();
+            return false;
+        }
+        tempViews.push_back(outputView);
     }
 
     // Update params with views
@@ -344,6 +395,9 @@ bool Dispatcher::dispatch(const DispatchParams& params) {
     updatedParams.colorView = colorView;
     updatedParams.depthView = depthView;
     updatedParams.motionVectorView = mvView;
+    updatedParams.exposureView = exposureView;
+    updatedParams.reactiveMaskView = reactiveView;
+    updatedParams.transparencyMaskView = transparencyView;
     updatedParams.outputView = outputView;
 
     FSR4_LOG_DEBUG("[FSR4 Dispatch] Dispatching FSR4 upscaling: %ux%u -> %ux%u",
@@ -359,11 +413,16 @@ bool Dispatcher::dispatch(const DispatchParams& params) {
         strapdownINS_.setCameraParameters(camParams);
         strapdownINS_.setViewSpaceToMetersFactor(params.viewSpaceToMetersFactor);
 
+        glm::vec3 cameraRight(params.cameraRight[0], params.cameraRight[1], params.cameraRight[2]);
+        glm::vec3 cameraUp(params.cameraUp[0], params.cameraUp[1], params.cameraUp[2]);
+        glm::vec3 cameraForward(params.cameraForward[0], params.cameraForward[1], params.cameraForward[2]);
+        glm::vec3 cameraPosition(params.cameraPosition[0], params.cameraPosition[1], params.cameraPosition[2]);
+        glm::mat3 cameraBasis(cameraRight, cameraUp, -cameraForward);
         strapdownINS_.update(
             params.frameIndex,
             params.frameTimeDelta,
-            glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
-            glm::vec3(0.0f),
+            glm::quat_cast(cameraBasis),
+            cameraPosition,
             glm::vec3(0.0f)
         );
 
@@ -399,10 +458,7 @@ bool Dispatcher::dispatch(const DispatchParams& params) {
     // Dispatch MLSR inference
     bool result = dispatchMLSR(updatedParams);
 
-    // Dispatch RCAS sharpening if enabled
-    if (result && updatedParams.enableSharpening) {
-        result = dispatchRCAS(updatedParams);
-    }
+    // Sharpening is consumed by fsr4_ai_upscale.comp through constants.
 
     // Cleanup temporary views
     for (auto view : tempViews) {
@@ -434,8 +490,8 @@ bool Dispatcher::dispatchMLSR(const DispatchParams& params) {
         return false;
     }
 
-    if (backend_->pipeline == VK_NULL_HANDLE) {
-        FSR4_LOG_ERROR("[FSR4 Dispatch] Pipeline not created");
+    if (backend_->m_mlSrPipeline == VK_NULL_HANDLE) {
+        FSR4_LOG_ERROR("[FSR4 Dispatch] MLSR pipeline not created");
         return false;
     }
 
@@ -446,46 +502,43 @@ bool Dispatcher::dispatchMLSR(const DispatchParams& params) {
         profiler_->beginInference(cmd, params.frameIndex);
     }
 
-    // 1. Transition input images to shader read optimal layout
-    VkImageMemoryBarrier colorBarrier = {};
-    colorBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    colorBarrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    colorBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    colorBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    colorBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    colorBarrier.image = params.colorImage;
-    colorBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    colorBarrier.subresourceRange.baseMipLevel = 0;
-    colorBarrier.subresourceRange.levelCount = VK_REMAINING_MIP_LEVELS;
-    colorBarrier.subresourceRange.baseArrayLayer = 0;
-    colorBarrier.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
-    colorBarrier.srcAccessMask = VK_ACCESS_NONE_KHR;
-    colorBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    // The zero-copy owner has already transitioned color/depth/motion/masks to
+    // SHADER_READ_ONLY_OPTIMAL before this dispatch is recorded.
 
-    vkCmdPipelineBarrier(cmd,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        0, 0, nullptr, 0, nullptr, 1, &colorBarrier);
+    if (params.exposureView == VK_NULL_HANDLE
+            && !transitionImageLayout(cmd, backend_->internalResources.defaultExposureImage,
+                                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                      0, VK_ACCESS_SHADER_READ_BIT,
+                                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)) {
+        return false;
+    }
 
-    // Transition MV image
-    VkImageMemoryBarrier mvBarrier = colorBarrier;
-    mvBarrier.image = params.motionVectorImage;
-    vkCmdPipelineBarrier(cmd,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        0, 0, nullptr, 0, nullptr, 1, &mvBarrier);
+    if (params.historyImage == VK_NULL_HANDLE || params.historyView == VK_NULL_HANDLE) {
+        FSR4_LOG_ERROR("[FSR4 Dispatch] History image/view not initialized");
+        return false;
+    }
 
-    // Transition depth image
-    VkImageMemoryBarrier depthBarrier = colorBarrier;
-    depthBarrier.image = params.depthImage;
-    depthBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-    vkCmdPipelineBarrier(cmd,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        0, 0, nullptr, 0, nullptr, 1, &depthBarrier);
+    DispatchParams historyParams = params;
+    historyParams.reset = params.reset || !historyValid_;
+    if (historyParams.reset) {
+        if (!transitionImageLayout(cmd, params.historyImage, VK_IMAGE_LAYOUT_UNDEFINED,
+                                   VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)) {
+            return false;
+        }
+        VkClearColorValue clearValue = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        VkImageSubresourceRange clearRange = {};
+        clearRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        clearRange.levelCount = 1;
+        clearRange.layerCount = 1;
+        vkCmdClearColorImage(cmd, params.historyImage, VK_IMAGE_LAYOUT_GENERAL, &clearValue, 1, &clearRange);
+        historyValid_ = false;
+    }
 
     // 2. Update constants buffer
-    updateConstants(params);
+    if (!updateConstants(historyParams)) {
+        return false;
+    }
 
     // 3. Update descriptor set with current resources
     FSR4InputResources inputRes = {};
@@ -495,19 +548,25 @@ bool Dispatcher::dispatchMLSR(const DispatchParams& params) {
     inputRes.depthView = params.depthView;
     inputRes.motionVectorImage = params.motionVectorImage;
     inputRes.motionVectorView = params.motionVectorView;
+    inputRes.exposureImage = params.exposureImage;
+    inputRes.exposureView = params.exposureView;
+    inputRes.reactiveMaskImage = params.reactiveMaskImage;
+    inputRes.reactiveMaskView = params.reactiveMaskView;
+    inputRes.transparencyMaskImage = params.transparencyMaskImage;
+    inputRes.transparencyMaskView = params.transparencyMaskView;
     inputRes.outputImage = params.outputImage;
     inputRes.outputView = params.outputView;
     inputRes.colorImageOwned = false; // We don't own these images
 
     FSR4InternalResources internalRes = {};
     internalRes.historyView = params.historyView;
+    internalRes.defaultExposureView = backend_->internalResources.defaultExposureView;
     internalRes.mlsrOutputView = params.mlsrOutputView;
-    // ... other internal resources from params if needed
 
-    backend_->updateDescriptorSet(descriptorSet_, inputRes, internalRes);
+    backend_->updateDescriptorSet(descriptorSet_, inputRes, internalRes, constantsBuffer_);
 
     // 4. Bind compute pipeline
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, backend_->pipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, backend_->m_mlSrPipeline);
 
     // 4. Bind descriptor set
     if (descriptorSet_ != VK_NULL_HANDLE) {
@@ -527,8 +586,8 @@ bool Dispatcher::dispatchMLSR(const DispatchParams& params) {
     uint32_t tileSizeY = 16;
 
     // Dispatch over the render resolution (input to MLSR)
-    uint32_t groupCountX = (params.renderWidth + tileSizeX - 1) / tileSizeX;
-    uint32_t groupCountY = (params.renderHeight + tileSizeY - 1) / tileSizeY;
+    uint32_t groupCountX = (params.displayWidth + tileSizeX - 1) / tileSizeX;
+    uint32_t groupCountY = (params.displayHeight + tileSizeY - 1) / tileSizeY;
 
     // 7. Dispatch MLSR - either AI inference or shader-based upscaling
     // Skip ONNX inference if it has consistently failed
@@ -736,6 +795,31 @@ shaderUpscale:
 
         FSR4_LOG_DEBUG("[FSR4 Dispatch] Shader upscaling dispatched: %ux%u groups", groupCountX, groupCountY);
     }
+
+    if (!transitionImageLayout(cmd, params.outputImage, VK_IMAGE_LAYOUT_GENERAL,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+            || !transitionImageLayout(cmd, params.historyImage, VK_IMAGE_LAYOUT_GENERAL,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)) {
+        return false;
+    }
+    copyImage(cmd, params.outputImage, params.historyImage,
+              params.displayWidth, params.displayHeight,
+              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (!transitionImageLayout(cmd, params.historyImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               VK_IMAGE_LAYOUT_GENERAL,
+                               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+            || !transitionImageLayout(cmd, params.outputImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               VK_IMAGE_LAYOUT_GENERAL,
+                               VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)) {
+        return false;
+    }
+    historyValid_ = true;
 
     // End profiling
     if (profiler_ != nullptr) {

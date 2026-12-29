@@ -22,7 +22,7 @@ public final class NativeResource {
         return SharedResourceManager.getSharedImageHandle(vkImageId);
     }
 
-    public long[] getSharedImageSize(long vkImageId) {
+    public long getSharedImageSize(long vkImageId) {
         return SharedResourceManager.getSharedImageSize(vkImageId);
     }
 

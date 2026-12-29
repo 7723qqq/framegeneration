@@ -19,6 +19,7 @@
 #include <mutex>
 #include <atomic>
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <memory>
 #include <chrono>
@@ -31,6 +32,12 @@
 #include "fsr3_zerocopy_impl.h"
 #include "vulkan_backend_factory.h"
 #include "command_buffer_pool.h"
+#include "vulkan_context.h"
+#include "vulkan_handle_guard.h"
+#include "fsr_hardware_detector.h"
+#include "ffx_opengl_backend.h"
+#include "gpuperfapi_manager.h"
+#include "vulkan_semaphore_utils.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -40,6 +47,177 @@
 // Suppress deprecation warnings for legacy global access
 #pragma warning(push)
 #pragma warning(disable: 4996)
+
+// Implemented in fsr_jni_fsr3_upscale_v2.cpp. Declared here so the
+// dispatchUpscale alias can forward to it instead of duplicating logic.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_framegeneration_fsr3_FSR3Native_dispatchFSR3Upscale(
+    JNIEnv* env, jclass cls, jlong colorTex, jlong depthTex, jlong motionTex, jlong outputTex,
+    jfloat jitterX, jfloat jitterY, jint frameIndex);
+
+extern "C" JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getSemaphoreValue__(
+    JNIEnv* env, jclass cls);
+extern "C" JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getVkTimelineSemaphore__(
+    JNIEnv* env, jclass cls);
+extern "C" JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getWindowHandle__(
+    JNIEnv* env, jclass cls);
+extern "C" JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_initializeSwapChain__JIIZ(
+    JNIEnv* env, jclass cls, jlong windowHandle, jint width, jint height, jboolean vsync);
+extern "C" JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_recreateSwapChainWithResult__II(
+    JNIEnv* env, jclass cls, jint width, jint height);
+extern "C" JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_shutdown__(
+    JNIEnv* env, jclass cls);
+
+namespace {
+
+std::mutex g_legacySemaphoreMutex;
+std::set<jlong> g_legacySemaphores;
+
+jlong CreateLegacySemaphore(bool timeline) {
+    const VkDevice device = GetVkDevice();
+    if (device == VK_NULL_HANDLE) {
+        LOGE("[CreateLegacySemaphore] Vulkan device is not initialized (%s:%d)", __FILE__, __LINE__);
+        return 0;
+    }
+
+    framegen::zerocopy::ExportableSemaphoreCreateInfo info;
+    if (timeline) {
+        framegen::zerocopy::ConfigureTimelineSemaphoreCreateInfo(info, 0);
+    } else {
+        framegen::zerocopy::ConfigureBinarySemaphoreCreateInfo(info);
+    }
+
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    const VkResult result = vkCreateSemaphore(device, &info.createInfo, nullptr, &semaphore);
+    if (result != VK_SUCCESS || semaphore == VK_NULL_HANDLE) {
+        LOGE("[CreateLegacySemaphore] vkCreateSemaphore failed: %d (%s:%d)", result, __FILE__, __LINE__);
+        return 0;
+    }
+
+    const jlong handle = static_cast<jlong>(reinterpret_cast<uintptr_t>(semaphore));
+    try {
+        std::lock_guard<std::mutex> lock(g_legacySemaphoreMutex);
+        g_legacySemaphores.insert(handle);
+    } catch (const std::exception& e) {
+        vkDestroySemaphore(device, semaphore, nullptr);
+        LOGE("[CreateLegacySemaphore] Registration failed: %s (%s:%d)", e.what(), __FILE__, __LINE__);
+        return 0;
+    }
+    return handle;
+}
+
+void DestroyLegacySemaphore(jlong handle) {
+    if (handle == 0) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(g_legacySemaphoreMutex);
+    const auto it = g_legacySemaphores.find(handle);
+    if (it == g_legacySemaphores.end()) {
+        return;
+    }
+    const VkDevice device = GetVkDevice();
+    if (device == VK_NULL_HANDLE) {
+        LOGE("[DestroyLegacySemaphore] Cannot destroy semaphore without VkDevice (%s:%d)", __FILE__, __LINE__);
+        return;
+    }
+    vkDestroySemaphore(device, reinterpret_cast<VkSemaphore>(static_cast<uintptr_t>(handle)), nullptr);
+    g_legacySemaphores.erase(it);
+}
+
+void DestroyAllLegacySemaphores() {
+    std::lock_guard<std::mutex> lock(g_legacySemaphoreMutex);
+    if (g_legacySemaphores.empty()) {
+        return;
+    }
+    const VkDevice device = GetVkDevice();
+    if (device == VK_NULL_HANDLE) {
+        LOGE("[DestroyAllLegacySemaphores] Retaining semaphores because VkDevice is unavailable (%s:%d)",
+             __FILE__, __LINE__);
+        return;
+    }
+    for (jlong handle : g_legacySemaphores) {
+        vkDestroySemaphore(device, reinterpret_cast<VkSemaphore>(static_cast<uintptr_t>(handle)), nullptr);
+    }
+    g_legacySemaphores.clear();
+}
+
+void RollbackImportedTexture(const framegen::zerocopy::ZeroCopyTexture& texture) {
+    auto& resources = framegen::zerocopy::GetZeroCopyResources();
+    if (resources.device != VK_NULL_HANDLE) {
+        if (texture.vkImage != VK_NULL_HANDLE) {
+            vkDestroyImage(resources.device, texture.vkImage, nullptr);
+        }
+        if (texture.vkMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(resources.device, texture.vkMemory, nullptr);
+        }
+    }
+    if (texture.glMemoryObject != 0 && FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT) {
+        FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT(1, &texture.glMemoryObject);
+    }
+    if (texture.glTexture != 0) {
+        glDeleteTextures(1, &texture.glTexture);
+    }
+}
+
+jlong ImportAndRegisterGLTexture(jint glTextureId, jint width, jint height, VkFormat format) {
+    if (glTextureId <= 0 || width <= 0 || height <= 0) {
+        LOGE("[ImportAndRegisterGLTexture] Invalid parameters (%s:%d)", __FILE__, __LINE__);
+        return 0;
+    }
+    if (format == VK_FORMAT_UNDEFINED) {
+        format = VK_FORMAT_R8G8B8A8_UNORM;
+    }
+    if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R16G16B16A16_SFLOAT) {
+        LOGE("[ImportAndRegisterGLTexture] Unsupported VkFormat %d (%s:%d)", format, __FILE__, __LINE__);
+        return 0;
+    }
+
+    auto& resources = framegen::zerocopy::GetZeroCopyResources();
+    if (resources.device == VK_NULL_HANDLE || resources.physicalDevice == VK_NULL_HANDLE) {
+        LOGE("[ImportAndRegisterGLTexture] Vulkan device is unavailable (%s:%d)", __FILE__, __LINE__);
+        return 0;
+    }
+
+    framegen::zerocopy::ZeroCopyTexture imported = {};
+    if (!framegen::zerocopy::ImportGLTexture(
+            static_cast<GLuint>(glTextureId), width, height, format, &imported)) {
+        return 0;
+    }
+
+    const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(imported.vkImage));
+    try {
+        VkMemoryRequirements requirements = {};
+        vkGetImageMemoryRequirements(resources.device, imported.vkImage, &requirements);
+
+        VulkanSharedImageInfo info = {};
+        info.handle = nullptr;
+        info.width = static_cast<uint32_t>(imported.width);
+        info.height = static_cast<uint32_t>(imported.height);
+        info.vkImageId = key;
+        info.deviceMemory = imported.vkMemory;
+        info.memorySize = requirements.size;
+        info.format = imported.format;
+        info.glTexture = imported.glTexture;
+        info.glMemoryObject = imported.glMemoryObject;
+
+        std::lock_guard<std::mutex> lock(g_vkSharedImagesMutex);
+        const auto inserted = g_vkSharedImages.emplace(key, info);
+        if (!inserted.second) {
+            LOGE("[ImportAndRegisterGLTexture] Duplicate image handle (%s:%d)", __FILE__, __LINE__);
+            RollbackImportedTexture(imported);
+            return 0;
+        }
+    } catch (const std::exception& e) {
+        LOGE("[ImportAndRegisterGLTexture] Registration failed: %s (%s:%d)", e.what(), __FILE__, __LINE__);
+        RollbackImportedTexture(imported);
+        return 0;
+    }
+
+    return static_cast<jlong>(key);
+}
+
+} // namespace
 
 extern "C" {
 
@@ -62,14 +240,25 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_releaseTexture__
         std::lock_guard<std::mutex> imgLock(g_vkSharedImagesMutex);
         auto it = g_vkSharedImages.find(static_cast<uint64_t>(textureHandle));
         if (it != g_vkSharedImages.end()) {
-            VkDevice device = GetVkDevice();
+            const VkDevice device = GetVkDevice();
             if (device != VK_NULL_HANDLE) {
-                if (it->second.handle != nullptr) {
-                    vkDestroyImage(device, static_cast<VkImage>(it->second.handle), nullptr);
+                if (it->second.vkImageId != 0) {
+                    vkDestroyImage(device, reinterpret_cast<VkImage>(static_cast<uintptr_t>(it->second.vkImageId)), nullptr);
                 }
                 if (it->second.deviceMemory != VK_NULL_HANDLE) {
                     vkFreeMemory(device, it->second.deviceMemory, nullptr);
                 }
+            }
+#ifdef _WIN32
+            if (it->second.handle != nullptr) {
+                CloseHandle(static_cast<HANDLE>(it->second.handle));
+            }
+#endif
+            if (it->second.glMemoryObject != 0 && FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT) {
+                FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT(1, &it->second.glMemoryObject);
+            }
+            if (it->second.glTexture != 0) {
+                glDeleteTextures(1, &it->second.glTexture);
             }
             g_vkSharedImages.erase(it);
             LOGD("[releaseTexture__J] Released tracked image handle=%lld", (long long)textureHandle);
@@ -426,8 +615,7 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeDispat
                 resources.commandBuffer,
                 timelineSem,
                 waitValue,
-                signalValue,
-                VK_NULL_HANDLE);
+                signalValue);
             if (success) {
                 framegen::zerocopy::UpdateSemaphoreValue(signalValue);
             }
@@ -706,47 +894,7 @@ JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_importGLTexture
     JNIEnv* env, jclass, jint glTextureId, jint width, jint height)
 {
     FSR_JNI_ENV_CHECK(env, 0);
-
-    if (glTextureId <= 0 || width <= 0 || height <= 0) {
-        LOGW("[nativeImportGLTextureToVulkan] Invalid params: glTex=%d, %dx%d",
-             glTextureId, width, height);
-        return 0;
-    }
-
-    auto& resources = framegen::zerocopy::GetZeroCopyResources();
-    if (resources.device == VK_NULL_HANDLE) {
-        LOGE("[nativeImportGLTextureToVulkan] Vulkan device not available");
-        return 0;
-    }
-
-    framegen::zerocopy::ZeroCopyTexture importedTex;
-    bool success = framegen::zerocopy::ImportGLTexture(
-        static_cast<GLuint>(glTextureId),
-        width, height,
-        VK_FORMAT_R8G8B8A8_UNORM,
-        &importedTex);
-
-    if (!success) {
-        LOGE("[nativeImportGLTextureToVulkan] ImportGLTexture failed for glTex=%d", glTextureId);
-        return 0;
-    }
-
-    // Register in shared images map
-    uint64_t handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(importedTex.vkImage));
-    {
-        std::lock_guard<std::mutex> imgLock(g_vkSharedImagesMutex);
-        VulkanSharedImageInfo info = {};
-        info.handle = importedTex.vkImage;
-        info.width = static_cast<uint32_t>(width);
-        info.height = static_cast<uint32_t>(height);
-        info.vkImageId = handle;
-        info.deviceMemory = importedTex.vkMemory;
-        info.format = importedTex.format;
-        g_vkSharedImages[handle] = info;
-    }
-
-    LOGD("[nativeImportGLTextureToVulkan] glTex=%d -> vkImage=%p", glTextureId, importedTex.vkImage);
-    return static_cast<jlong>(handle);
+    return ImportAndRegisterGLTexture(glTextureId, width, height, VK_FORMAT_R8G8B8A8_UNORM);
 }
 
 // ============================================================================
@@ -814,55 +962,66 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeDestroyFSR
 #pragma warning(pop)
 
 // ============================================================================
-// Safe minimal JNI binding stubs (restored JNI bindings)
-// Each returns a safe default (0/null/false) + LOGW. Real implementations live in
-// the corresponding fsr_jni_* / *_impl modules. Kept non-empty per project rules.
+// Legacy JNI bindings whose canonical implementations live in other modules.
+// Entries here either forward to those implementations or own their complete
+// Vulkan/GL result and cleanup path; no fixed-success/failure placeholders.
 // ============================================================================
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR1Native_nativeCleanupOpenGL__(
-    JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeCleanupOpenGL not implemented (safe stub)");
-    return;
-}
-
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR1Native_nativeCopyTextureOpenGL__JJII(
-    JNIEnv* env, jclass cls, jlong, jlong, jint, jint) {
-    (void)env; (void)cls;
-    LOGW("nativeCopyTextureOpenGL__JJII not implemented (safe stub)");
-    return JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR1Native_nativeUpscaleOpenGL__JJIIIIF(
-    JNIEnv* env, jclass cls, jlong, jlong, jint, jint, jint, jint, jfloat) {
-    (void)env; (void)cls;
-    LOGW("nativeUpscaleOpenGL__JJIIIIF not implemented (safe stub)");
-    return JNI_FALSE;
-}
-
 JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_cleanup__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("cleanup not implemented (safe stub)");
-    return;
+    (void)cls;
+    FSR_JNI_ENV_CHECK_VOID(env);
+
+    LOGI("[cleanup] Releasing FSR3 zero-copy resources and Vulkan context");
+
+    DestroyAllLegacySemaphores();
+    framegen::zerocopy::GetZeroFrameSyncManager().Cleanup();
+    LOGI("[cleanup] Zero-copy interop cleanup completed");
+
+    framegen::vulkan::cleanupVulkanBackend();
+    vulkan_handle_guard::SafeSetVkInstance(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkPhysicalDevice(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkDevice(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkQueue(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkGraphicsQueue(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkCommandPool(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkQueueFamilyIndex(0);
+
+    LOGI("[cleanup] FSR3 native teardown complete");
 }
 
 JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_cleanupVulkanBackend__(
     JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
-    LOGW("cleanupVulkanBackend not implemented (safe stub)");
-    return;
+
+    LOGI("[cleanupVulkanBackend] Releasing Vulkan context");
+    DestroyAllLegacySemaphores();
+    framegen::vulkan::cleanupVulkanBackend();
+
+    vulkan_handle_guard::SafeSetVkInstance(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkPhysicalDevice(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkDevice(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkQueue(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkGraphicsQueue(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkCommandPool(VK_NULL_HANDLE);
+    vulkan_handle_guard::SafeSetVkQueueFamilyIndex(0);
 }
 
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_dispatchUpscale__JJJJFFI(
-    JNIEnv* env, jclass cls, jlong, jlong, jlong, jlong, jfloat, jfloat, jint) {
-    (void)env; (void)cls;
-    LOGW("dispatchUpscale__JJJJFFI not implemented (safe stub)");
-    return JNI_FALSE;
+    JNIEnv* env, jclass cls, jlong colorTex, jlong depthTex, jlong motionTex, jlong outputTex,
+    jfloat jitterX, jfloat jitterY, jint frameIndex) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+
+    // Same contract as the canonical dispatchFSR3Upscale entry point; this
+    // overload exists because the Java declaration has a different method name.
+    // Forward to the real implementation rather than duplicating it.
+    return Java_com_framegeneration_fsr3_FSR3Native_dispatchFSR3Upscale(
+        env, cls, colorTex, depthTex, motionTex, outputTex, jitterX, jitterY, frameIndex);
 }
 
 
@@ -872,37 +1031,178 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_dispatchUpsc
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getSemaphoreValueSync__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("getSemaphoreValueSync not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    FSR_JNI_ENV_CHECK(env, 0);
+    return Java_com_framegeneration_fsr3_FSR3Native_getSemaphoreValue__(env, cls);
 }
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getVkTimelineSemaphoreHandle__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("getVkTimelineSemaphoreHandle not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    FSR_JNI_ENV_CHECK(env, 0);
+    return Java_com_framegeneration_fsr3_FSR3Native_getVkTimelineSemaphore__(env, cls);
 }
 
 JNIEXPORT jlongArray JNICALL Java_com_framegeneration_fsr3_FSR3Native_initializeVulkanBackend__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("initializeVulkanBackend not implemented (safe stub)");
-    return nullptr;
+    (void)cls;
+
+    // Creates a real Vulkan instance/device via framegen::vulkan::VulkanContext,
+    // then publishes the handles through vulkan_handle_guard so the rest of the
+    // native layer (zero-copy interop, FFX backend, resource managers) can use
+    // them. Returns [instance, physicalDevice, device, graphicsQueue] as jlong.
+    if (!framegen::vulkan::initializeVulkanBackend(false)) {
+        LOGE("[initializeVulkanBackend] VulkanContext::Initialize failed");
+        return nullptr;
+    }
+    auto rollback = fsr3::util::MakeScopeGuard([&]() {
+        framegen::vulkan::cleanupVulkanBackend();
+        vulkan_handle_guard::SafeSetVkInstance(VK_NULL_HANDLE);
+        vulkan_handle_guard::SafeSetVkPhysicalDevice(VK_NULL_HANDLE);
+        vulkan_handle_guard::SafeSetVkDevice(VK_NULL_HANDLE);
+        vulkan_handle_guard::SafeSetVkQueue(VK_NULL_HANDLE);
+        vulkan_handle_guard::SafeSetVkGraphicsQueue(VK_NULL_HANDLE);
+        vulkan_handle_guard::SafeSetVkCommandPool(VK_NULL_HANDLE);
+        vulkan_handle_guard::SafeSetVkQueueFamilyIndex(0);
+        g_glSharingExtensionsEnabled.store(false);
+    });
+
+    VkInstance instance = framegen::vulkan::getVkInstance();
+    VkPhysicalDevice physicalDevice = framegen::vulkan::getVkPhysicalDevice();
+    VkDevice device = framegen::vulkan::getVkDevice();
+    VkQueue graphicsQueue = framegen::vulkan::getVkGraphicsQueue();
+    VkCommandPool commandPool = framegen::vulkan::getVkCommandPool();
+    uint32_t queueFamily = framegen::vulkan::getVkGraphicsQueueFamilyIndex();
+
+    if (instance == VK_NULL_HANDLE || physicalDevice == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
+        LOGE("[initializeVulkanBackend] Incomplete handle set after init");
+        return nullptr;
+    }
+
+    vulkan_handle_guard::SafeSetVkInstance(instance);
+    vulkan_handle_guard::SafeSetVkPhysicalDevice(physicalDevice);
+    vulkan_handle_guard::SafeSetVkDevice(device);
+    vulkan_handle_guard::SafeSetVkQueue(graphicsQueue);
+    vulkan_handle_guard::SafeSetVkGraphicsQueue(graphicsQueue);
+    vulkan_handle_guard::SafeSetVkCommandPool(commandPool);
+    vulkan_handle_guard::SafeSetVkQueueFamilyIndex(queueFamily);
+
+#ifdef _WIN32
+    bool sharingSupported = false;
+    VkPhysicalDeviceExternalSemaphoreInfo semInfo = {};
+    semInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
+    semInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    VkExternalSemaphoreProperties semProps = {};
+    semProps.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
+    vkGetPhysicalDeviceExternalSemaphoreProperties(physicalDevice, &semInfo, &semProps);
+    const VkExternalSemaphoreFeatureFlags requiredSemaphoreFeatures =
+        VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+    if ((semProps.externalSemaphoreFeatures & requiredSemaphoreFeatures) == requiredSemaphoreFeatures) {
+        VkPhysicalDeviceExternalImageFormatInfo externalImageInfo = {};
+        externalImageInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
+        externalImageInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        VkPhysicalDeviceImageFormatInfo2 imageInfo = {};
+        imageInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+        imageInfo.pNext = &externalImageInfo;
+        imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+        imageInfo.type = VK_IMAGE_TYPE_2D;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VkExternalImageFormatProperties externalImageProperties = {};
+        externalImageProperties.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES;
+        VkImageFormatProperties2 imageProperties = {};
+        imageProperties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+        imageProperties.pNext = &externalImageProperties;
+        if (vkGetPhysicalDeviceImageFormatProperties2(physicalDevice, &imageInfo, &imageProperties) == VK_SUCCESS) {
+            const VkExternalMemoryFeatureFlags requiredMemoryFeatures =
+                VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+            sharingSupported =
+                (externalImageProperties.externalMemoryProperties.externalMemoryFeatures & requiredMemoryFeatures) ==
+                requiredMemoryFeatures;
+        }
+    }
+    g_glSharingExtensionsEnabled.store(sharingSupported);
+#endif
+
+    LOGI("[initializeVulkanBackend] Vulkan ready: instance=%p physical=%p device=%p queueFamily=%u sharing=%s",
+         reinterpret_cast<void*>(instance), reinterpret_cast<void*>(physicalDevice),
+         reinterpret_cast<void*>(device), queueFamily,
+         g_glSharingExtensionsEnabled.load() ? "yes" : "no");
+
+    jlongArray result = env->NewLongArray(4);
+    if (result == nullptr) {
+        LOGE("[initializeVulkanBackend] OutOfMemory allocating result array");
+        return nullptr;
+    }
+    jlong handles[4] = {
+        static_cast<jlong>(reinterpret_cast<intptr_t>(instance)),
+        static_cast<jlong>(reinterpret_cast<intptr_t>(physicalDevice)),
+        static_cast<jlong>(reinterpret_cast<intptr_t>(device)),
+        static_cast<jlong>(reinterpret_cast<intptr_t>(graphicsQueue))
+    };
+    env->SetLongArrayRegion(result, 0, 4, handles);
+    FSR_JNI_CHECK_EXCEPTION(env, nullptr);
+    rollback.Dismiss();
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_isFSR4Supported__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("isFSR4Supported not implemented (safe stub)");
-    return JNI_FALSE;
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+
+    static std::atomic<int> cached(-1);
+    int cachedValue = cached.load(std::memory_order_acquire);
+    if (cachedValue >= 0) {
+        return cachedValue ? JNI_TRUE : JNI_FALSE;
+    }
+
+    bool supported = false;
+    auto& detector = framegen::hardware::FSRHardwareDetector::GetInstance();
+    if (detector.Initialize()) {
+        const framegen::hardware::GPUInfo& gpu = detector.GetPrimaryGPU();
+        supported = detector.IsFSRVersionSupported(gpu, framegen::hardware::FSRVersion::FSR4)
+                    && framegen::hardware::AMDCapabilityChecker::CheckFSR4Support(gpu);
+        LOGI("[isFSR4Supported] GPU=%s vendor=%s -> %s", gpu.name.c_str(),
+             framegen::hardware::FSRHardwareDetector::GetVendorName(gpu.vendor).c_str(),
+             supported ? "supported" : "unsupported");
+    } else {
+        LOGW("[isFSR4Supported] Hardware detector unavailable, reporting unsupported");
+    }
+
+    cached.store(supported ? 1 : 0, std::memory_order_release);
+    return supported ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_isFSR4VersionSupported(
+    JNIEnv* env, jclass cls, jint version) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    if (version != 4 && version != 9) {
+        return JNI_FALSE;
+    }
+
+    bool supported = false;
+    auto& detector = framegen::hardware::FSRHardwareDetector::GetInstance();
+    if (detector.Initialize()) {
+        const framegen::hardware::GPUInfo& gpu = detector.GetPrimaryGPU();
+        const bool rdna4 = framegen::hardware::AMDCapabilityChecker::IsRDNA4(gpu);
+        const bool rdna3 = framegen::hardware::AMDCapabilityChecker::IsRDNA3(gpu);
+        supported = rdna4 || (version == 9 && rdna3);
+        LOGI("[isFSR4VersionSupported] version=%d GPU=%s RDNA4=%d RDNA3=%d -> %s",
+             version, gpu.name.c_str(), rdna4 ? 1 : 0, rdna3 ? 1 : 0,
+             supported ? "supported" : "unsupported");
+    } else {
+        LOGW("[isFSR4VersionSupported] Hardware detector unavailable, reporting unsupported");
+    }
+    FSR_JNI_CHECK_EXCEPTION(env, JNI_FALSE);
+    return supported ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_isZeroCopyInitialized__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("isZeroCopyInitialized not implemented (safe stub)");
-    return JNI_FALSE;
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    return framegen::zerocopy::IsZeroCopyInitialized() ? JNI_TRUE : JNI_FALSE;
 }
 
 
@@ -913,9 +1213,64 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_isZeroCopyIn
 
 JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCleanupSwapChain__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeCleanupSwapChain not implemented (safe stub)");
-    return;
+    (void)cls;
+    FSR_JNI_ENV_CHECK_VOID(env);
+    std::lock_guard<std::mutex> lock(getFsrJniMutex());
+
+    auto& contextManager = fsr3::FSR3ContextManager::getInstance();
+    auto& swapchainState = contextManager.getSwapchainStateManager();
+    const VkDevice device = contextManager.getVulkanDeviceManager().getDevice();
+    const VkInstance instance = contextManager.getVulkanDeviceManager().getInstance();
+    const VkSwapchainKHR swapchain = swapchainState.getSwapchain();
+    const VkSurfaceKHR surface = swapchainState.getSurface();
+
+    const bool hasDeviceResources = !g_swapchainImageViews.empty() || swapchain != VK_NULL_HANDLE;
+    if (hasDeviceResources && device == VK_NULL_HANDLE) {
+        LOGE("[nativeCleanupSwapChain] Cannot destroy views/swapchain without VkDevice (%s:%d)", __FILE__, __LINE__);
+        return;
+    }
+    if (surface != VK_NULL_HANDLE && instance == VK_NULL_HANDLE) {
+        LOGE("[nativeCleanupSwapChain] Cannot destroy surface without VkInstance (%s:%d)", __FILE__, __LINE__);
+        return;
+    }
+
+    if (device != VK_NULL_HANDLE) {
+        const VkResult waitResult = vkDeviceWaitIdle(device);
+        if (waitResult != VK_SUCCESS) {
+            LOGE("[nativeCleanupSwapChain] vkDeviceWaitIdle failed: %d (%s:%d)", waitResult, __FILE__, __LINE__);
+            return;
+        }
+    }
+
+    for (VkImageView imageView : g_swapchainImageViews) {
+        if (imageView != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, imageView, nullptr);
+        }
+    }
+    if (swapchain != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(device, swapchain, nullptr);
+    }
+    if (surface != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(instance, surface, nullptr);
+    }
+
+    g_swapchainImageViews.clear();
+    g_swapchainImages.clear();
+    swapchainState.setSwapchainImageViews({});
+    swapchainState.setSwapchainImages({});
+    swapchainState.setSwapchain(VK_NULL_HANDLE);
+    swapchainState.setSurface(VK_NULL_HANDLE);
+    swapchainState.setExtent({0, 0});
+    swapchainState.setFormat(VK_FORMAT_UNDEFINED);
+    g_vkSurface = VK_NULL_HANDLE;
+    g_vkSwapchain = VK_NULL_HANDLE;
+    g_swapchainExtent = {0, 0};
+    g_swapchainFormat = VK_FORMAT_UNDEFINED;
+    contextManager.getSystemStateManager().setSwapChainInitialized(false);
+    contextManager.getSystemStateManager().setSwapchainReady(false);
+    g_swapChainInitialized.store(false);
+    g_swapchainReady.store(false);
+    LOGI("[nativeCleanupSwapChain] Image views, swapchain and surface destroyed");
 }
 
 
@@ -928,45 +1283,38 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCleanupSwa
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCreateVulkanBinarySemaphore__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeCreateVulkanBinarySemaphore not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, 0);
+    return CreateLegacySemaphore(false);
 }
 
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCreateVulkanTimelineSemaphore__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeCreateVulkanTimelineSemaphore not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, 0);
+    return CreateLegacySemaphore(true);
 }
 
 
 
 JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeDestroyVulkanBinarySemaphore__J(
-    JNIEnv* env, jclass cls, jlong) {
-    (void)env; (void)cls;
-    LOGW("nativeDestroyVulkanBinarySemaphore__J not implemented (safe stub)");
-    return;
+    JNIEnv* env, jclass cls, jlong semaphore) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK_VOID(env);
+    DestroyLegacySemaphore(semaphore);
 }
 
 
 JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeDestroyVulkanTimelineSemaphore__J(
-    JNIEnv* env, jclass cls, jlong) {
-    (void)env; (void)cls;
-    LOGW("nativeDestroyVulkanTimelineSemaphore__J not implemented (safe stub)");
-    return;
+    JNIEnv* env, jclass cls, jlong semaphore) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK_VOID(env);
+    DestroyLegacySemaphore(semaphore);
 }
 
 
 
-
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeExportGLSemaphore__I(
-    JNIEnv* env, jclass cls, jint) {
-    (void)env; (void)cls;
-    LOGW("nativeExportGLSemaphore__I not implemented (safe stub)");
-    return JNI_FALSE;
-}
 
 
 
@@ -988,55 +1336,47 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeExport
 
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeGetVulkanTimelineSemaphoreValue__J(
-    JNIEnv* env, jclass cls, jlong) {
-    (void)env; (void)cls;
-    LOGW("nativeGetVulkanTimelineSemaphoreValue__J not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    JNIEnv* env, jclass cls, jlong semaphore) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, -1);
+    if (semaphore == 0 || GetVkDevice() == VK_NULL_HANDLE) {
+        LOGE("[nativeGetVulkanTimelineSemaphoreValue] Invalid semaphore or device (%s:%d)", __FILE__, __LINE__);
+        return -1;
+    }
+    uint64_t value = 0;
+    const VkResult result = vkGetSemaphoreCounterValue(
+        GetVkDevice(), reinterpret_cast<VkSemaphore>(static_cast<uintptr_t>(semaphore)), &value);
+    if (result != VK_SUCCESS) {
+        LOGE("[nativeGetVulkanTimelineSemaphoreValue] vkGetSemaphoreCounterValue failed: %d (%s:%d)",
+             result, __FILE__, __LINE__);
+        return -1;
+    }
+    return static_cast<jlong>(value);
 }
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeGetWindowHandle__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeGetWindowHandle not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    FSR_JNI_ENV_CHECK(env, 0);
+    return Java_com_framegeneration_fsr3_FSR3Native_getWindowHandle__(env, cls);
 }
 
 
 
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeInitializeSwapChain__JIIZ(
-    JNIEnv* env, jclass cls, jlong, jint, jint, jboolean) {
-    (void)env; (void)cls;
-    LOGW("nativeInitializeSwapChain__JIIZ not implemented (safe stub)");
-    return JNI_FALSE;
+    JNIEnv* env, jclass cls, jlong windowHandle, jint width, jint height, jboolean vsync) {
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    return Java_com_framegeneration_fsr3_FSR3Native_initializeSwapChain__JIIZ(
+        env, cls, windowHandle, width, height, vsync);
 }
-
-
-
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeIsFrameInterpolationInitialized__(
-    JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeIsFrameInterpolationInitialized not implemented (safe stub)");
-    return JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeIsOpticalFlowInitialized__(
-    JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeIsOpticalFlowInitialized not implemented (safe stub)");
-    return JNI_FALSE;
-}
-
-
 
 
 
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeRecreateSwapChain__II(
-    JNIEnv* env, jclass cls, jint, jint) {
-    (void)env; (void)cls;
-    LOGW("nativeRecreateSwapChain__II not implemented (safe stub)");
-    return JNI_FALSE;
+    JNIEnv* env, jclass cls, jint width, jint height) {
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    return Java_com_framegeneration_fsr3_FSR3Native_recreateSwapChainWithResult__II(env, cls, width, height);
 }
 
 
@@ -1047,67 +1387,134 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeRecrea
 
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeSetPresentMode__Z(
-    JNIEnv* env, jclass cls, jboolean) {
-    (void)env; (void)cls;
-    LOGW("nativeSetPresentMode__Z not implemented (safe stub)");
-    return JNI_FALSE;
+    JNIEnv* env, jclass cls, jboolean vsync) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+#ifdef _WIN32
+    static PFNWGLSWAPINTERVALEXTPROC swapInterval = nullptr;
+    static bool queried = false;
+    if (!queried) {
+        swapInterval = reinterpret_cast<PFNWGLSWAPINTERVALEXTPROC>(wglGetProcAddress("wglSwapIntervalEXT"));
+        queried = true;
+    }
+    if (!swapInterval) {
+        LOGW("[nativeSetPresentMode] WGL_EXT_swap_control unavailable, cannot apply vsync (%s:%d)",
+             __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+    if (!swapInterval(vsync == JNI_TRUE ? 1 : 0)) {
+        LOGE("[nativeSetPresentMode] wglSwapIntervalEXT failed (%s:%d)", __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+#endif
+    g_vsyncEnabled.store(vsync == JNI_TRUE);
+    const VkExtent2D extent = GetSwapchainExtent();
+    if (GetSwapchain() != VK_NULL_HANDLE && extent.width > 0 && extent.height > 0) {
+        return Java_com_framegeneration_fsr3_FSR3Native_recreateSwapChainWithResult__II(
+            env, cls, static_cast<jint>(extent.width), static_cast<jint>(extent.height));
+    }
+    return JNI_TRUE;
 }
 
 
-JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeShutdown__(
-    JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeShutdown not implemented (safe stub)");
-    return;
+
+
+
+JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeSignalVulkanTimelineSemaphore__JJ(
+    JNIEnv* env, jclass cls, jlong semaphore, jlong value) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    const VkDevice device = GetVkDevice();
+    if (device == VK_NULL_HANDLE || semaphore == 0 || value < 0) {
+        LOGE("[nativeSignalVulkanTimelineSemaphore] Invalid device, semaphore, or value (%s:%d)",
+             __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+    VkSemaphoreSignalInfo signalInfo = {};
+    signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
+    signalInfo.semaphore = reinterpret_cast<VkSemaphore>(static_cast<uintptr_t>(semaphore));
+    signalInfo.value = static_cast<uint64_t>(value);
+    const VkResult result = vkSignalSemaphore(device, &signalInfo);
+    if (result != VK_SUCCESS) {
+        LOGE("[nativeSignalVulkanTimelineSemaphore] vkSignalSemaphore failed: %d (%s:%d)",
+             result, __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 
-JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeSignalVulkanTimelineSemaphore__JJ(
-    JNIEnv* env, jclass cls, jlong, jlong) {
-    (void)env; (void)cls;
-    LOGW("nativeSignalVulkanTimelineSemaphore__JJ not implemented (safe stub)");
-    return;
-}
 
 
 
 
-
-
-JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeWaitVulkanTimelineSemaphore__JJJ(
-    JNIEnv* env, jclass cls, jlong, jlong, jlong) {
-    (void)env; (void)cls;
-    LOGW("nativeWaitVulkanTimelineSemaphore__JJJ not implemented (safe stub)");
-    return;
+JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeWaitVulkanTimelineSemaphore__JJJ(
+    JNIEnv* env, jclass cls, jlong semaphore, jlong value, jlong timeoutNanos) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    const VkDevice device = GetVkDevice();
+    if (device == VK_NULL_HANDLE || semaphore == 0 || value < 0 || timeoutNanos < 0) {
+        LOGE("[nativeWaitVulkanTimelineSemaphore] Invalid device, semaphore, value, or timeout (%s:%d)",
+             __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+    VkSemaphoreWaitInfo waitInfo = {};
+    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    waitInfo.semaphoreCount = 1;
+    const VkSemaphore semaphoreHandle = reinterpret_cast<VkSemaphore>(static_cast<uintptr_t>(semaphore));
+    waitInfo.pSemaphores = &semaphoreHandle;
+    const uint64_t waitValue = static_cast<uint64_t>(value);
+    waitInfo.pValues = &waitValue;
+    const VkResult result = vkWaitSemaphores(device, &waitInfo, static_cast<uint64_t>(timeoutNanos));
+    if (result == VK_TIMEOUT) {
+        LOGW("[nativeWaitVulkanTimelineSemaphore] Wait timed out after %lld ns", static_cast<long long>(timeoutNanos));
+        return JNI_FALSE;
+    }
+    if (result != VK_SUCCESS) {
+        LOGE("[nativeWaitVulkanTimelineSemaphore] vkWaitSemaphores failed: %d (%s:%d)",
+             result, __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 
 JNIEXPORT jstring JNICALL Java_com_framegeneration_hud_FSR3PerformanceHUD_nativeGetLastError__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeGetLastError not implemented (safe stub)");
-    return nullptr;
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, nullptr);
+    const char* error = GPUPerfAPI::GPUPerfAPIManager::getInstance().getLastError();
+    jstring result = env->NewStringUTF(error != nullptr ? error : "");
+    FSR_JNI_CHECK_EXCEPTION(env, nullptr);
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_hud_FSR3PerformanceHUD_nativeInitialize__JJJ(
-    JNIEnv* env, jclass cls, jlong, jlong, jlong) {
-    (void)env; (void)cls;
-    LOGW("nativeInitialize__JJJ not implemented (safe stub)");
-    return JNI_FALSE;
+    JNIEnv* env, jclass cls, jlong vkInstance, jlong vkPhysicalDevice, jlong vkDevice) {
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, JNI_FALSE);
+    if (vkInstance == 0 || vkPhysicalDevice == 0 || vkDevice == 0) {
+        LOGE("[FSR3PerformanceHUD] Invalid Vulkan handles (%s:%d)", __FILE__, __LINE__);
+        return JNI_FALSE;
+    }
+    const bool initialized = GPUPerfAPI::GPUPerfAPIManager::getInstance().initialize(
+        reinterpret_cast<VkInstance>(static_cast<uintptr_t>(vkInstance)),
+        reinterpret_cast<VkPhysicalDevice>(static_cast<uintptr_t>(vkPhysicalDevice)),
+        reinterpret_cast<VkDevice>(static_cast<uintptr_t>(vkDevice)));
+    return initialized ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_com_framegeneration_hud_FSR3PerformanceHUD_nativeShutdown__(
     JNIEnv* env, jclass cls) {
-    (void)env; (void)cls;
-    LOGW("nativeShutdown not implemented (safe stub)");
-    return;
+    (void)cls;
+    FSR_JNI_ENV_CHECK_VOID(env);
+    GPUPerfAPI::GPUPerfAPIManager::getInstance().shutdown();
 }
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeImportGLTexture__IIII(
     JNIEnv* env, jclass cls, jint glTextureId, jint width, jint height, jint format) {
-    (void)env; (void)cls;
-    (void)glTextureId; (void)width; (void)height; (void)format;
-    LOGW("nativeImportGLTexture not implemented (safe stub)");
-    return static_cast<jlong>(0);
+    (void)cls;
+    FSR_JNI_ENV_CHECK(env, 0);
+    return ImportAndRegisterGLTexture(glTextureId, width, height, static_cast<VkFormat>(format));
 }
 #ifdef __cplusplus
 } // extern "C"

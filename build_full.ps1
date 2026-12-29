@@ -211,13 +211,7 @@ Write-Host "[5/12] Building C++ native library..." -ForegroundColor Yellow
 
 $cppDir = Join-Path $projectRoot "src\main\cpp"
 $buildDir = Join-Path $cppDir "build"
-$outputDir = Join-Path $projectRoot "src\main\resources\native\windows\x64"
-
-# Create output directory
-if (!(Test-Path $outputDir)) {
-    New-Item -ItemType Directory -Path $outputDir | Out-Null
-    Write-Host "  Created output directory: $outputDir" -ForegroundColor Green
-}
+$outputDir = Join-Path $projectRoot "build\native-runtime"
 
 # Detect Windows SDK version
 Write-Host "  Detecting Windows SDK version..." -ForegroundColor Cyan
@@ -234,8 +228,19 @@ Write-Host "  Using Windows SDK version: $windowsSdkVersion" -ForegroundColor Gr
 Write-Host "  Configuring CMake..." -ForegroundColor Cyan
 Set-Location $cppDir
 
+$vsInstallationVersion = & $vsWhere -latest -requires Microsoft.Component.MSBuild -property installationVersion
+$vsMajor = [int](($vsInstallationVersion -split '\.')[0])
+$cmakeGenerator = switch ($vsMajor) {
+    17 { "Visual Studio 17 2022" }
+    18 { "Visual Studio 18 2026" }
+    default {
+        Write-Host "  Unsupported Visual Studio version $vsInstallationVersion" -ForegroundColor Red
+        exit 1
+    }
+}
+
 cmake -B $buildDir `
-    -G "Visual Studio 17 2022" `
+    -G $cmakeGenerator `
     -A x64 `
     -DCMAKE_BUILD_TYPE=Release `
     -DCMAKE_SYSTEM_VERSION=$windowsSdkVersion
@@ -254,14 +259,13 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Copy DLL
-$dllSource = Join-Path $buildDir "Release\fsr_native.dll"
-if (Test-Path $dllSource) {
-    Copy-Item $dllSource (Join-Path $outputDir "fsr_native.dll") -Force
-    Write-Host "  DLL copied to: $outputDir" -ForegroundColor Green
-} else {
-    Write-Host "  DLL not generated, but continuing build" -ForegroundColor Yellow
+# Gradle stages and hashes this exact CMake output; do not copy it into source resources.
+$dllSource = Join-Path $cppDir "dist_native\fsr_native.dll"
+if (!(Test-Path $dllSource)) {
+    Write-Host "  DLL not generated: $dllSource" -ForegroundColor Red
+    exit 1
 }
+Write-Host "  Native DLL ready for Gradle staging: $dllSource" -ForegroundColor Green
 
 Write-Host ""
 

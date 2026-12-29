@@ -6,33 +6,46 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(std140, binding = 0) uniform FSR4Config {
-    int useOfficialSDK;
-    int sdkAvailable;
-    int hardwareSupportsFP8;
-    int fallbackMode;
+    uint renderWidth;
+    uint renderHeight;
+    uint displayWidth;
+    uint displayHeight;
+    float jitterX;
+    float jitterY;
+    float motionVectorScaleX;
+    float motionVectorScaleY;
     float sharpness;
-    float denoiseStrength;
-    float detailBoost;
-    float aiConfidence;
-    int enableEdgeEnhancement;
-    int enableColorCorrection;
-    int enableDetailBoost;
-    int qualityMode;
-    ivec2 srcSize;
-    ivec2 dstSize;
+    float cameraNear;
+    float cameraFar;
+    float cameraFovVertical;
+    float frameTimeDelta;
+    uint flags;
+    uint enableSharpening;
+    float deltaTimeScale;
+    float targetFrameTimeMs;
+    float actualFrameTimeMs;
+    float viewSpaceToMetersFactor;
+    float preExposure;
+    uint hasExposureTexture;
+    uint reset;
+    uint frameIndex;
 } fsr4Config;
 
-layout(set = 0, binding = 1, rgba16f) uniform image2D inputColor;
-layout(set = 0, binding = 2, r16f) uniform image2D inputDepth;
-layout(set = 0, binding = 3, rg16f) uniform image2D inputMotion;
-layout(set = 0, binding = 4, rgba16f) uniform image2D outputColor;
-layout(set = 0, binding = 5, rgba16f) uniform image2D sdkIntermediate;
+layout(set = 0, binding = 1, rgba8) readonly uniform image2D inputColor;
+layout(set = 0, binding = 2, rg16f) readonly uniform image2D inputMotion;
+layout(set = 0, binding = 3, r32f) readonly uniform image2D inputDepth;
+layout(set = 0, binding = 4, r32f) readonly uniform image2D inputExposure;
+layout(set = 0, binding = 5, r8) readonly uniform image2D reactiveMask;
+layout(set = 0, binding = 6, r8) readonly uniform image2D transparencyMask;
+layout(set = 0, binding = 7, rgba8) writeonly uniform image2D outputColor;
+layout(set = 0, binding = 8, rgba8) readonly uniform image2D historyColor;
 
 #define PI 3.14159265359
 #define MIN_EPSILON 1e-6
 
 vec4 safeLoad(ivec2 pos) {
-    return imageLoad(inputColor, clamp(pos, ivec2(0), fsr4Config.srcSize - 1));
+    return imageLoad(inputColor, clamp(pos, ivec2(0),
+        ivec2(fsr4Config.renderWidth, fsr4Config.renderHeight) - 1));
 }
 
 float luminance(vec3 c) {
@@ -98,7 +111,7 @@ EdgeInfo detectEdge(ivec2 pos) {
 }
 
 vec4 bilinearFallback(vec2 uv, ivec2 nearestPos) {
-    vec2 srcPixelUV = uv * vec2(fsr4Config.srcSize);
+    vec2 srcPixelUV = uv * vec2(fsr4Config.renderWidth, fsr4Config.renderHeight);
     vec2 f = fract(srcPixelUV);
     ivec2 basePos = ivec2(floor(srcPixelUV));
     vec4 tl = safeLoad(basePos);
@@ -109,7 +122,7 @@ vec4 bilinearFallback(vec2 uv, ivec2 nearestPos) {
 }
 
 vec4 directionalInterpolation(vec2 uv, EdgeInfo edge) {
-    vec2 srcPixelUV = uv * vec2(fsr4Config.srcSize);
+    vec2 srcPixelUV = uv * vec2(fsr4Config.renderWidth, fsr4Config.renderHeight);
     vec2 fracPart = fract(srcPixelUV);
     ivec2 basePos = ivec2(floor(srcPixelUV));
     
@@ -216,7 +229,7 @@ vec4 detailEnhancement(vec4 pixel, ivec2 pos, float amount) {
 }
 
 vec4 antiAliasingPass(vec4 pixel, vec2 uv) {
-    vec2 srcCoord = uv * vec2(fsr4Config.srcSize);
+    vec2 srcCoord = uv * vec2(fsr4Config.renderWidth, fsr4Config.renderHeight);
     vec2 fracCoord = fract(srcCoord);
     
     float distToCenter = length(fracCoord - 0.5) * 2.0;
@@ -266,17 +279,17 @@ vec4 denoisePass(vec4 pixel, ivec2 pos, float strength) {
 }
 
 vec4 motionAwareBlend(vec4 currentColor, vec2 uv) {
-    vec2 motion = imageLoad(inputMotion, ivec2(uv * vec2(fsr4Config.srcSize))).rg;
+    vec2 motion = imageLoad(inputMotion, ivec2(uv * vec2(fsr4Config.renderWidth, fsr4Config.renderHeight))).rg;
     float motionMagnitude = length(motion);
     
-    float depth = imageLoad(inputDepth, ivec2(uv * vec2(fsr4Config.srcSize))).r;
+    float depth = imageLoad(inputDepth, ivec2(uv * vec2(fsr4Config.renderWidth, fsr4Config.renderHeight))).r;
     
     float stabilityFactor = 1.0 - saturate(motionMagnitude * 5.0);
     stabilityFactor *= (depth > 0.1 && depth < 0.99) ? 1.0 : 0.7;
     
     vec4 smoothed = currentColor;
     {
-        ivec2 basePos = ivec2(uv * vec2(fsr4Config.srcSize));
+        ivec2 basePos = ivec2(uv * vec2(fsr4Config.renderWidth, fsr4Config.renderHeight));
         vec4 sum = currentColor;
         for (int i = 1; i <= 2; i++) {
             sum += safeLoad(basePos + ivec2(i, 0));
@@ -293,73 +306,59 @@ vec4 motionAwareBlend(vec4 currentColor, vec2 uv) {
 void main() {
     ivec2 outputPos = ivec2(gl_GlobalInvocationID.xy);
     ivec2 outputSize = imageSize(outputColor).xy;
-    
     if (outputPos.x >= outputSize.x || outputPos.y >= outputSize.y) {
         return;
     }
-    
-    vec2 uv = (vec2(outputPos) + 0.5) / vec2(fsr4Config.dstSize);
-    
-    vec4 result;
-    
-    if (fsr4Config.useOfficialSDK == 1 && fsr4Config.sdkAvailable == 1) {
-        result = imageLoad(sdkIntermediate, outputPos);
-    } else {
-        vec2 srcUV = uv;
-        
-        ivec2 nearestSrcPos = ivec2(srcUV * vec2(fsr4Config.srcSize));
-        EdgeInfo edge = detectEdge(nearestSrcPos);
-        
-        vec4 interpolated;
-        
-        switch (fsr4Config.qualityMode) {
-            case 0:
-                interpolated = directionalInterpolation(srcUV, edge);
-                break;
-            case 1: {
-                vec4 bilinear = bilinearFallback(srcUV, nearestSrcPos);
-                interpolated = mix(bilinear, directionalInterpolation(srcUV, edge), edge.strength);
-                break;
-            }
-            case 2:
-            default:
-                interpolated = bilinearFallback(srcUV, nearestSrcPos);
-                break;
-        }
-        
-        result = interpolated;
-        
-        if (fsr4Config.denoiseStrength > 0.01) {
-            result = denoisePass(result, nearestSrcPos, fsr4Config.denoiseStrength);
-        }
-        
-        if (fsr4Config.enableEdgeEnhancement == 1 && fsr4Config.sharpness > 0.01) {
-            result = adaptiveSharpenRCAS(result, nearestSrcPos, fsr4Config.sharpness);
-        }
-        
-        if (fsr4Config.enableDetailBoost == 1 && fsr4Config.detailBoost > 0.01) {
-            result = detailEnhancement(result, nearestSrcPos, fsr4Config.detailBoost);
-        }
-        
-        result = antiAliasingPass(result, uv);
-        
-        result = motionAwareBlend(result, uv);
-        
-        if (fsr4Config.enableColorCorrection == 1) {
-            vec3 color = result.rgb;
-            
-            float contrast = 1.0 + fsr4Config.sharpness * 0.15;
-            color = pow(color, vec3(1.0 / contrast));
-            color = (color - 0.5) * contrast + 0.5;
-            
-            float lum = luminance(color);
-            float saturation = 1.0 + fsr4Config.detailBoost * 0.1;
-            color = mix(vec3(lum), color, saturation);
-            
-            result.rgb = saturateRGB(color);
-        }
+
+    ivec2 renderSize = ivec2(fsr4Config.renderWidth, fsr4Config.renderHeight);
+    vec2 uv = (vec2(outputPos) + 0.5) / vec2(outputSize);
+    ivec2 sourcePos = clamp(ivec2(uv * vec2(renderSize)), ivec2(0), renderSize - 1);
+    EdgeInfo edge = detectEdge(sourcePos);
+    vec4 bilinear = bilinearFallback(uv, sourcePos);
+    vec4 directional = directionalInterpolation(uv, edge);
+    vec4 current = mix(bilinear, directional, edge.strength * 0.5);
+
+    float exposure = max(fsr4Config.preExposure, MIN_EPSILON);
+    if (fsr4Config.hasExposureTexture != 0) {
+        exposure *= max(imageLoad(inputExposure, sourcePos).r, MIN_EPSILON);
     }
-    
-    result.a = 1.0;
-    imageStore(outputColor, outputPos, result);
+    current.rgb *= exposure;
+
+    if (fsr4Config.enableSharpening != 0 && fsr4Config.sharpness > 0.01) {
+        current = adaptiveSharpenRCAS(current, sourcePos, fsr4Config.sharpness);
+    }
+
+    vec2 motionPixels = imageLoad(inputMotion, sourcePos).rg
+        * vec2(fsr4Config.motionVectorScaleX, fsr4Config.motionVectorScaleY)
+        * fsr4Config.viewSpaceToMetersFactor;
+    vec2 motionUV = motionPixels / vec2(renderSize);
+    float projectionScale = max(1.0 / tan(fsr4Config.cameraFovVertical * 0.5), MIN_EPSILON);
+    vec2 historyUV = uv - motionUV / projectionScale
+        + vec2(fsr4Config.jitterX, fsr4Config.jitterY) / vec2(renderSize);
+
+    float depth = imageLoad(inputDepth, sourcePos).r;
+    float ndcDepth = depth * 2.0 - 1.0;
+    float linearDepth = 2.0 * fsr4Config.cameraNear * fsr4Config.cameraFar
+        / max(fsr4Config.cameraFar + fsr4Config.cameraNear
+            - ndcDepth * (fsr4Config.cameraFar - fsr4Config.cameraNear), MIN_EPSILON);
+    float depthConfidence = clamp(linearDepth / fsr4Config.cameraFar, 0.0, 1.0);
+    float reactive = imageLoad(reactiveMask, sourcePos).r;
+    float transparency = imageLoad(transparencyMask, sourcePos).r;
+    float maskRejection = max(reactive, transparency);
+    float timeScale = clamp(fsr4Config.frameTimeDelta
+        / max(fsr4Config.targetFrameTimeMs, MIN_EPSILON), 0.5, 2.0);
+    float historyWeight = clamp(0.85 * depthConfidence
+        - length(motionUV) * 2.0, 0.0, 0.85);
+    historyWeight *= (1.0 - maskRejection) / timeScale;
+
+    vec3 resolved = current.rgb;
+    if (fsr4Config.reset == 0 && historyWeight > 0.0
+            && all(greaterThanEqual(historyUV, vec2(0.0)))
+            && all(lessThanEqual(historyUV, vec2(1.0)))) {
+        ivec2 historyPos = clamp(ivec2(historyUV * vec2(outputSize)), ivec2(0), outputSize - 1);
+        vec3 history = imageLoad(historyColor, historyPos).rgb;
+        resolved = mix(current.rgb, history, historyWeight);
+    }
+
+    imageStore(outputColor, outputPos, vec4(resolved, 1.0));
 }

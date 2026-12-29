@@ -55,6 +55,27 @@ TEST_F(FSRJniGlobalsTest, DefaultFrameGenerationEnabled) {
     EXPECT_TRUE(g_frameGenerationEnabled.load());
 }
 
+TEST_F(FSRJniGlobalsTest, GLObjectRegistriesHaveStorageAtStartup) {
+    ASSERT_NE(g_registeredGLMemoryObjectsPtr, nullptr);
+    ASSERT_NE(g_registeredGLSemaphoresPtr, nullptr);
+    EXPECT_TRUE(g_registeredGLMemoryObjectsPtr->empty());
+    EXPECT_TRUE(g_registeredGLSemaphoresPtr->empty());
+}
+
+TEST_F(FSRJniGlobalsTest, GLObjectRegistriesCanBeRecreatedAfterCleanup) {
+    g_registeredGLMemoryObjectsPtr.reset();
+    g_registeredGLSemaphoresPtr.reset();
+
+    EnsureGLObjectRegistries();
+
+    ASSERT_NE(g_registeredGLMemoryObjectsPtr, nullptr);
+    ASSERT_NE(g_registeredGLSemaphoresPtr, nullptr);
+    g_registeredGLMemoryObjectsPtr->insert(17);
+    g_registeredGLSemaphoresPtr->insert(23);
+    EXPECT_EQ(g_registeredGLMemoryObjectsPtr->count(17), 1u);
+    EXPECT_EQ(g_registeredGLSemaphoresPtr->count(23), 1u);
+}
+
 // Spot-check all other atomics that are defined in fsr_jni_globals.cpp
 TEST_F(FSRJniGlobalsTest, DefaultAllJniAtomics) {
     EXPECT_FALSE(g_fsrLibraryInitialized.load());

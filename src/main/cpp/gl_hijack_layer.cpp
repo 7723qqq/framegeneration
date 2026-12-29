@@ -72,22 +72,6 @@ static void log_message(int level, const char* format, ...) {
  va_end(args);
 }
 
-static void report_error(const char* message) {
- log_message(0, "%s", message);
- 
- ErrorCallback callback = nullptr;
- void* userData = nullptr;
- {
- std::lock_guard<std::mutex> lock(g_callbackMutex);
- callback = g_errorCallback;
- userData = g_errorCallbackUserData;
- }
- 
- if (callback) {
- callback(message, userData);
- }
-}
-
 static uint64_t get_timestamp_ns(void) {
  auto now = std::chrono::high_resolution_clock::now();
  auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1180,7 +1164,7 @@ void GL_API gl_hijack_ClearDepth(GLdouble depth) {
  if (!g_active) return;
  
  std::lock_guard<std::mutex> lock(g_stateMutex);
- g_currentState.depthClearValue = depth;
+ g_currentState.depthClearValue = static_cast<float>(depth);
 }
 
 void GL_API gl_hijack_ClearDepthf(GLfloat depth) {

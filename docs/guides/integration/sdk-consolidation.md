@@ -1,5 +1,7 @@
 # SDK 整合文档
 
+> **历史记录（2026-11-04 标注）**：本文记录一次已结束的目录整合，旧路径和 `consolidate_sdk.ps1` 用法都不是当前构建步骤。当前版本来源与 native 打包链路以 `gradle.properties`、`AGENTS.md` 和 `src/main/cpp/NATIVE_STATUS.md` 为准。
+
 ## 概述
 
 本文件记录了项目所有 AMD FidelityFX SDK 的整合清理工作，包括统一目录结构、删除冗余副本和更新构建配置。

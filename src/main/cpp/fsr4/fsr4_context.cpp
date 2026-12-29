@@ -149,20 +149,19 @@ bool FSR4Context::dispatch(const DispatchParams& params)
 
 #ifdef FSR4_VULKAN_BACKEND
     if (m_useVulkanBackend && m_vulkanAdapter) {
-        getJitterOffset(m_jitterX, m_jitterY, m_jitterIndex.load(std::memory_order_relaxed), m_jitterPhaseCount);
-        m_jitterIndex.store((m_jitterIndex.load(std::memory_order_relaxed) + 1) % 16, std::memory_order_relaxed);
+        m_jitterIndex.store(params.frameIndex, std::memory_order_relaxed);
 
         return m_vulkanAdapter->dispatch(
             params.vkCommandBuffer,
             params.vkColorImage,
             params.vkDepthImage,
             params.vkMotionVectorImage,
-            VK_NULL_HANDLE,
-            VK_NULL_HANDLE,
-            VK_NULL_HANDLE,
+            params.vkExposureImage,
+            params.vkReactiveMaskImage,
+            params.vkTransparencyMaskImage,
             params.vkOutputImage,
-            params.jitterX + m_jitterX,
-            params.jitterY + m_jitterY,
+            params.jitterX,
+            params.jitterY,
             params.motionVectorScaleX,
             params.motionVectorScaleY,
             params.renderWidth,
@@ -176,7 +175,12 @@ bool FSR4Context::dispatch(const DispatchParams& params)
             params.cameraFar,
             params.cameraFovVertical,
             params.viewSpaceToMetersFactor,
-            static_cast<uint32_t>(params.flags));
+            static_cast<uint32_t>(params.flags),
+            params.frameIndex,
+            params.cameraPosition,
+            params.cameraUp,
+            params.cameraRight,
+            params.cameraForward);
     }
     return false;
 #else

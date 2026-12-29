@@ -1,9 +1,11 @@
 package com.framegeneration.mixin;
 
+import com.framegeneration.FSR3Mod;
 import com.framegeneration.config.FSR3Config;
 import com.framegeneration.config.FSR3Constants;
 import com.framegeneration.fsr3.FSR3Manager;
 import com.framegeneration.fsr3.FSR3Native;
+import com.framegeneration.fsr3.FSR3UISeparation;
 import com.framegeneration.fsr3.OptimizedGLVulkanFSR;
 import com.framegeneration.fsr3.SelfContainedNativeLoader;
 import com.framegeneration.gpu.GPUProfileManager;
@@ -18,15 +20,18 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.client.renderer.Rect2i;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -51,6 +56,9 @@ public class MixinGameRenderer {
     @Unique private static int frameGeneration$renderHeight = 0;
     @Unique private static int frameGeneration$displayWidth = 0;
     @Unique private static int frameGeneration$displayHeight = 0;
+    @Unique private static int frameGeneration$uiFrameCount = 0;
+    @Unique private static int frameGeneration$uiWidth = 0;
+    @Unique private static int frameGeneration$uiHeight = 0;
 
     @Unique private static Matrix4f frameGeneration$currentViewMatrix = new Matrix4f();
     @Unique private static Matrix4f frameGeneration$currentProjectionMatrix = new Matrix4f();
@@ -116,20 +124,41 @@ public class MixinGameRenderer {
         return FSR3Constants.DEFAULT_DISPLAY_HEIGHT;
     }
 
-    @Inject(method = "render", at = @At("HEAD"))
-    private void frameGeneration$onRenderStart(float partialTick, long nanoTime, boolean renderLevel, CallbackInfo ci) {
-        if (!SelfContainedNativeLoader.isNativeLoaded() || !FSR3Config.isEnabled()) {
+    /**
+     * Single owner of the normal callback order: begin -> Minecraft render -> end -> UI composite.
+     * Exceptions abort without compositing UI. The lifecycle lock covers dispatch as well as
+     * resize/close, and every begun frame is completed or aborted before the lock is released.
+     */
+    @WrapMethod(method = "render")
+    private void frameGeneration$wrapRender(float partialTick, long nanoTime, boolean renderLevel,
+            Operation<Void> original) {
+        if (FSR3Mod.isShutdownRequested() || !SelfContainedNativeLoader.isNativeLoaded() || !FSR3Config.isEnabled()) {
+            original.call(partialTick, nanoTime, renderLevel);
+            return;
+        }
+        if (!fsrProcessing.compareAndSet(false, true)) {
+            original.call(partialTick, nanoTime, renderLevel);
             return;
         }
 
-        // P0-01: AtomicBoolean CAS replaces 500ms ReentrantLock
-        // On failure = previous frame FSR still processing, skip this frame (no blocking)
-        if (!fsrProcessing.compareAndSet(false, true)) {
-            if (LOGGER.isDebugEnabled())
-                LOGGER.debug("[MixinGameRenderer] FSR still processing, skipping frame");
-            return;
-        }
+        criticalLock.lock();
+        boolean frameEnded = false;
         try {
+            frameGeneration$onRenderStart(partialTick, nanoTime, renderLevel);
+            original.call(partialTick, nanoTime, renderLevel);
+            frameGeneration$onRenderEnd(partialTick, nanoTime, renderLevel);
+            frameEnded = true;
+            frameGeneration$compositeUIAfterEnd(partialTick, renderLevel);
+        } finally {
+            if (!frameEnded) {
+                frameGeneration$abortFrame();
+            }
+            fsrProcessing.set(false);
+            criticalLock.unlock();
+        }
+    }
+
+    private void frameGeneration$onRenderStart(float partialTick, long nanoTime, boolean renderLevel) {
             if (!frameGeneration$gpuInfoInitialized) {
                 try {
                     GPUProfileManager.getInstance().initializeOnRenderThread();
@@ -152,8 +181,7 @@ public class MixinGameRenderer {
                 try {
                     if (LOGGER.isDebugEnabled())
                         LOGGER.debug("Initializing FSR3 from MixinGameRenderer...");
-                    frameGeneration$initializeFSR3(window);
-                    frameGeneration$fsr3Initialized = true;
+                    frameGeneration$fsr3Initialized = frameGeneration$initializeFSR3(window);
                 } catch (Exception e) {
                     LOGGER.warn("FSR3 init failed, will retry next frame: {}", e.getMessage());
                 }
@@ -172,50 +200,36 @@ public class MixinGameRenderer {
                 }
             }
 
-            if (!frameGeneration$fsrRendererInitialized) {
+            if (frameGeneration$fsr3Initialized && !frameGeneration$fsrRendererInitialized) {
                 try {
                     FSRRenderer renderer = FSRRenderer.getInstance();
                     float renderScale = FSR3Manager.getRenderScaleStatic();
-                    renderer.initialize(frameGeneration$displayWidth, frameGeneration$displayHeight, renderScale);
-                    frameGeneration$fsrRendererInitialized = true;
-                    if (LOGGER.isDebugEnabled())
+                    frameGeneration$fsrRendererInitialized = renderer.initialize(
+                        frameGeneration$displayWidth, frameGeneration$displayHeight, renderScale);
+                    if (frameGeneration$fsrRendererInitialized && LOGGER.isDebugEnabled()) {
                         LOGGER.debug("FSRRenderer initialized successfully");
+                    }
                 } catch (Exception e) {
                     LOGGER.warn("Failed to initialize FSRRenderer: {}", e.getMessage());
                 }
             }
 
-            if (!frameGeneration$optimizedFSRInitialized) {
+            if (frameGeneration$fsr3Initialized && !frameGeneration$optimizedFSRInitialized) {
                 try {
-                    if (LOGGER.isDebugEnabled()) {
-                        LOGGER.debug("Starting OptimizedGLVulkanFSR initialization...");
-                    }
                     OptimizedGLVulkanFSR optimizedFSR = OptimizedGLVulkanFSR.getInstance();
-                    if (LOGGER.isDebugEnabled())
-                        LOGGER.debug("Got OptimizedGLVulkanFSR instance: {}", optimizedFSR);
-                    boolean frameGenEnabled = FSR3Manager.isFrameGenerationEnabledStatic();
-                    if (LOGGER.isDebugEnabled())
-                        LOGGER.debug("Frame generation enabled status: {}", frameGenEnabled);
-                    if (!optimizedFSR.isInitialized()) {
-                        if (LOGGER.isDebugEnabled())
-                            LOGGER.debug("Calling initialize() method...");
-                        boolean initSuccess = optimizedFSR.initialize(
-                            frameGeneration$renderWidth, frameGeneration$renderHeight, 
+                    boolean initSuccess = optimizedFSR.isInitialized();
+                    if (!initSuccess) {
+                        boolean frameGenEnabled = FSR3Manager.isFrameGenerationEnabledStatic();
+                        initSuccess = optimizedFSR.initialize(
+                            frameGeneration$renderWidth, frameGeneration$renderHeight,
                             frameGeneration$displayWidth, frameGeneration$displayHeight,
-                            frameGenEnabled
-                        );
-                        if (LOGGER.isDebugEnabled())
-                            LOGGER.debug("OptimizedGLVulkanFSR initialized: success={}, zeroCopy={}", 
-                                initSuccess, optimizedFSR.isZeroCopyEnabled());
-                    } else {
-                        if (LOGGER.isDebugEnabled())
-                            LOGGER.debug("OptimizedGLVulkanFSR already initialized");
+                            frameGenEnabled);
                     }
-                    if (LOGGER.isDebugEnabled())
-                        LOGGER.debug("Setting frameGeneration$optimizedFSRInitialized = true");
-                    frameGeneration$optimizedFSRInitialized = true;
-                    if (LOGGER.isDebugEnabled())
-                        LOGGER.debug("Initialization code block executed");
+                    frameGeneration$optimizedFSRInitialized = initSuccess && optimizedFSR.isInitialized();
+                    if (LOGGER.isDebugEnabled()) {
+                        LOGGER.debug("OptimizedGLVulkanFSR initialization: success={}, zeroCopy={}",
+                            frameGeneration$optimizedFSRInitialized, optimizedFSR.isZeroCopyEnabled());
+                    }
                 } catch (Exception e) {
                     LOGGER.warn("Failed to initialize OptimizedGLVulkanFSR: {}", e.getMessage());
                 }
@@ -251,60 +265,97 @@ public class MixinGameRenderer {
             FSR3Manager.beginFrameStatic();
             if (LOGGER.isDebugEnabled())
                 LOGGER.debug("FSR3Manager.beginFrameStatic() completed");
-        } finally {
-            // P0-01: Release fsrProcessing flag
-            fsrProcessing.set(false);
-        }
     }
 
-    @Inject(method = "render", at = @At("RETURN"))
-    private void frameGeneration$onRenderEnd(float partialTick, long nanoTime, boolean renderLevel, CallbackInfo ci) {
-        if (!SelfContainedNativeLoader.isNativeLoaded() || !FSR3Config.isEnabled()) {
-            return;
-        }
-
-        // P0-01: AtomicBoolean CAS replaces 500ms ReentrantLock (symmetric with HEAD)
-        if (!fsrProcessing.compareAndSet(false, true)) {
-            LOGGER.debug("[MixinGameRenderer] FSR still processing in RETURN, skipping");
+    private void frameGeneration$onRenderEnd(float partialTick, long nanoTime, boolean renderLevel) {
+        if (!renderLevel) {
             return;
         }
         try {
-            LOGGER.debug("render() RETURN injection point reached, renderLevel={}", renderLevel);
-
-            if (!FSR3Manager.isFSR3EnabledStatic()) {
-                LOGGER.debug("FSR3 not enabled, skipping endFrame");
-                return;
-            }
-
-            if (!renderLevel) {
-                LOGGER.debug("Not world render phase, skipping FSR endFrame");
-                return;
-            }
-
             try {
                 OptimizedGLVulkanFSR optimizedFSR = OptimizedGLVulkanFSR.getInstance();
                 if (optimizedFSR.isInitialized()) {
-                    LOGGER.debug("Calling optimizedFSR.endFrame()");
                     optimizedFSR.endFrame();
-                    LOGGER.debug("optimizedFSR.endFrame() completed");
-                    LOGGER.debug("OptimizedGLVulkanFSR.endFrame() called successfully");
                 }
-            } catch (Exception e) {
-                LOGGER.debug("OptimizedGLVulkanFSR.endFrame() failed: {}", e.getMessage());
+            } catch (Throwable t) {
+                LOGGER.debug("OptimizedGLVulkanFSR.endFrame() failed: {}", t.getMessage());
                 try {
-                    FSRRenderer renderer = FSRRenderer.getInstance();
-                    renderer.endFrame();
-                } catch (Exception e2) {
-                    LOGGER.debug("Fallback FSRRenderer.endFrame() also failed: {}", e2.getMessage());
+                    FSRRenderer.getInstance().endFrame();
+                } catch (Throwable fallbackError) {
+                    LOGGER.debug("Fallback FSRRenderer.endFrame() also failed: {}", fallbackError.getMessage());
                 }
             }
-
-            LOGGER.debug("Preparing to call FSR3Manager.endFrameStatic()");
-            FSR3Manager.endFrameStatic();
-            LOGGER.debug("FSR3Manager.endFrameStatic() completed");
         } finally {
-            // P0-01: Release fsrProcessing flag
-            fsrProcessing.set(false);
+            FSR3Manager.endFrameStatic();
+        }
+    }
+
+    private void frameGeneration$abortFrame() {
+        try {
+            OptimizedGLVulkanFSR.getInstance().abortFrame();
+        } catch (Throwable t) {
+            LOGGER.error("Failed to abort optimized FSR frame: {}", t.getMessage(), t);
+        } finally {
+            FSR3Manager.abortFrameStatic();
+        }
+    }
+
+    private void frameGeneration$compositeUIAfterEnd(float partialTick, boolean renderLevel) {
+        if (!renderLevel || !frameGeneration$fsr3Initialized || !FSR3Manager.isFSR3EnabledStatic()) {
+            return;
+        }
+        FSR3UISeparation uiSeparation = frameGeneration$ensureUIInitialized();
+        if (uiSeparation == null || !uiSeparation.shouldRenderUISeparately() || !uiSeparation.hasUI()) {
+            return;
+        }
+        frameGeneration$compositeUIToMainTarget(uiSeparation);
+        if (frameGeneration$uiFrameCount++ % 60 == 0) {
+            LOGGER.info("FSR3  | :{} FPS", (int) (1.0 / partialTick));
+        }
+    }
+
+    @Unique
+    private FSR3UISeparation frameGeneration$ensureUIInitialized() {
+        Minecraft minecraft = frameGeneration$getMinecraft();
+        Window window = frameGeneration$getWindow(minecraft);
+        if (window == null) {
+            return null;
+        }
+        int width = frameGeneration$getWindowWidth(window);
+        int height = frameGeneration$getWindowHeight(window);
+        if (width <= 0 || height <= 0) {
+            return null;
+        }
+        FSR3UISeparation uiSeparation = FSR3UISeparation.getInstance();
+        if (!uiSeparation.isInitialized() || width != frameGeneration$uiWidth || height != frameGeneration$uiHeight) {
+            uiSeparation.initialize(width, height);
+            frameGeneration$uiWidth = width;
+            frameGeneration$uiHeight = height;
+        }
+        return uiSeparation;
+    }
+
+    @Unique
+    private void frameGeneration$compositeUIToMainTarget(FSR3UISeparation uiSeparation) {
+        Minecraft minecraft = frameGeneration$getMinecraft();
+        if (minecraft == null) {
+            return;
+        }
+        RenderTarget mainTarget = minecraft.getMainRenderTarget();
+        if (mainTarget == null) {
+            return;
+        }
+        int previousFbo = GL11.glGetInteger(GL30.GL_FRAMEBUFFER_BINDING);
+        int[] previousViewport = new int[4];
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, previousViewport);
+        try {
+            mainTarget.bindWrite(false);
+            uiSeparation.compositeUIToOutput(0);
+        } catch (Exception e) {
+            LOGGER.error("UI composite failed: {}", e.getMessage());
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previousFbo);
+            GL11.glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
         }
     }
 
@@ -349,7 +400,7 @@ public class MixinGameRenderer {
     }
 
     @Unique
-    private static void frameGeneration$initializeFSR3(Window window) {
+    private static boolean frameGeneration$initializeFSR3(Window window) {
         frameGeneration$displayWidth = frameGeneration$getWindowWidth(window);
         frameGeneration$displayHeight = frameGeneration$getWindowHeight(window);
         float renderScale = FSR3Manager.getRenderScaleStatic();
@@ -357,7 +408,8 @@ public class MixinGameRenderer {
         frameGeneration$renderHeight = (int)(frameGeneration$displayHeight * renderScale);
         frameGeneration$createFSR3RenderTarget();
         LOGGER.info("FSR3 initialization: render={}x{}, display={}x{}", frameGeneration$renderWidth, frameGeneration$renderHeight, frameGeneration$displayWidth, frameGeneration$displayHeight);
-        FSR3Manager.initializeFSR3Static(frameGeneration$renderWidth, frameGeneration$renderHeight, frameGeneration$displayWidth, frameGeneration$displayHeight);
+        return FSR3Manager.initializeFSR3Static(frameGeneration$renderWidth, frameGeneration$renderHeight,
+            frameGeneration$displayWidth, frameGeneration$displayHeight);
     }
 
     @Unique
@@ -486,47 +538,81 @@ public class MixinGameRenderer {
     @Unique
     private static void frameGeneration$cleanup() {
         LOGGER.info("Cleaning up FSR3 resources...");
-        
-        try {
-            if (frameGeneration$fsr3RenderTarget != null) {
-                frameGeneration$fsr3RenderTarget.destroyBuffers();
+        Throwable failure = null;
+        Runnable[] cleanupSteps = {
+            () -> {
+                RenderTarget target = frameGeneration$fsr3RenderTarget;
                 frameGeneration$fsr3RenderTarget = null;
+                if (target != null) {
+                    target.destroyBuffers();
+                }
+            },
+            () -> FSRRenderer.getInstance().cleanup(),
+            () -> OptimizedGLVulkanFSR.getInstance().cleanup(),
+            () -> FSR3Manager.getInstance().shutdown()
+        };
+        try {
+            for (int i = 0; i < cleanupSteps.length; i++) {
+                try {
+                    cleanupSteps[i].run();
+                } catch (Throwable t) {
+                    LOGGER.error("FSR3 cleanup step {} failed: {}", i, t.getMessage(), t);
+                    if (failure == null) {
+                        failure = t;
+                    } else {
+                        failure.addSuppressed(t);
+                    }
+                }
             }
-            
-            FSRRenderer renderer = FSRRenderer.getInstance();
-            if (renderer != null) {
-                renderer.cleanup();
-            }
-            
-            OptimizedGLVulkanFSR optimizedFSR = OptimizedGLVulkanFSR.getInstance();
-            if (optimizedFSR != null && optimizedFSR.isInitialized()) {
-                optimizedFSR.cleanup();
-            }
-            
-            FSR3Manager manager = FSR3Manager.getInstance();
-            if (manager != null) {
-                manager.shutdown();
-            }
-            
-        } catch (Exception e) {
-            LOGGER.error("Error during FSR3 cleanup: {}", e.getMessage());
+        } finally {
+            frameGeneration$fsr3Initialized = false;
+            frameGeneration$fsrRendererInitialized = false;
+            frameGeneration$optimizedFSRInitialized = false;
         }
-        
-        frameGeneration$fsr3Initialized = false;
-        frameGeneration$fsrRendererInitialized = false;
-        frameGeneration$optimizedFSRInitialized = false;
 
-        LOGGER.info("FSR3 resources cleaned up successfully");
+        if (failure == null) {
+            LOGGER.info("FSR3 resources cleaned up successfully");
+        } else {
+            frameGeneration$rethrowCleanupFailure(failure);
+        }
+    }
+
+    @Unique
+    private static void frameGeneration$rethrowCleanupFailure(Throwable failure) {
+        if (failure instanceof RuntimeException runtimeException) {
+            throw runtimeException;
+        }
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        throw new RuntimeException("FSR3 cleanup failed", failure);
     }
 
     @Inject(method = "close", at = @At("HEAD"))
     private void frameGeneration$onClose(CallbackInfo ci) {
-        // P0-01: Critical operation, blocking wait
         criticalLock.lock();
+        Throwable failure = null;
         try {
-            frameGeneration$cleanup();
+            try {
+                frameGeneration$abortFrame();
+                frameGeneration$cleanup();
+            } catch (Throwable t) {
+                failure = t;
+            }
+            try {
+                FSR3Mod.cleanupOnRenderThread();
+            } catch (Throwable t) {
+                if (failure == null) {
+                    failure = t;
+                } else {
+                    failure.addSuppressed(t);
+                }
+            }
         } finally {
             criticalLock.unlock();
+        }
+        if (failure != null) {
+            frameGeneration$rethrowCleanupFailure(failure);
         }
     }
 }

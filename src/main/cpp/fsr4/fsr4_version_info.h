@@ -1,9 +1,7 @@
 #pragma once
 
-#define FIDELITYFX_SDK_VERSION_MAJOR 2
-#define FIDELITYFX_SDK_VERSION_MINOR 2
-#define FIDELITYFX_SDK_VERSION_PATCH 0
-#define FIDELITYFX_SDK_VERSION_STRING "2.2.0"
+// Version values are supplied by the root CMake build from gradle.properties.
+// No SDK version literal is duplicated in C++ sources.
 #define FIDELITYFX_SDK_RELEASE_DATE "2026-03-15"
 #define FIDELITYFX_SDK_GITHUB "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK"
 #define FIDELITYFX_SDK_RELEASE_URL "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases"

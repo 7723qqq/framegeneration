@@ -21,7 +21,7 @@ public final class FSR3Constants {
     public static final String MOD_VERSION = "1.2.1";
     public static final String MOD_BUILD_DATE = "2026-09-03";
 
-    public static final String FIDELITYFX_SDK_VERSION = "2.2.0";
+    public static final String FIDELITYFX_SDK_VERSION = FSR3NativeBuildInfo.FIDELITYFX_SDK_VERSION;
     public static final String FIDELITYFX_SDK_RELEASE_DATE = "2026-03-15";
     public static final String FIDELITYFX_SDK_GITHUB = "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK";
 
@@ -161,177 +161,32 @@ public final class FSR3Constants {
 
     public static final String NATIVE_LIB_DIR_NAME = "framegeneration_natives";
 
-    // ==================== P0-B: DLL SHA-256 Hash Constants ====================
-    // Hash format: lowercase hex-encoded SHA-256 of the native library bytes.
-    // SECURITY: These MUST be updated whenever the native library changes.
-    //
-    // ⚠️  CRITICAL SECURITY WARNING ⚠️
-    // ----------------------------------------
-    // Currently ALL hashes are set to PLACEHOLDER values!
-    // This means DLL integrity validation is DISABLED.
-    //
-    // RISK: Maliciously modified native libraries CAN be loaded without detection!
-    //
-    // ACTION REQUIRED BEFORE PRODUCTION:
-    //   1. Build the native libraries (fsr3_vulkanmod.dll, etc.)
-    //   2. Run: .\compute_hashes.ps1  OR manually compute SHA-256
-    //   3. Replace the SHA256_PLACEHOLDER values below with actual hashes
-    //   4. Test that validation works correctly
-    //
-    // To compute actual hashes:
-    //   Windows PowerShell: Get-FileHash <dll> -Algorithm SHA256 | Select-Object -ExpandProperty Hash
-    //   Windows CMD:       certutil -hashfile <dll> SHA256
-    //   macOS:             shasum -a 256 <dylib>
-    // ----------------------------------------
-
-    /**
-     * Sentinel value indicating the SHA-256 hash has not been computed.
-     * This is the SHA-256 of an empty byte sequence ("").
-     * Any native library whose expected hash equals this value will fail integrity check
-     * UNLESS all hashes are placeholders (dev mode).
-     */
+    // ==================== DLL SHA-256 Hash Constants ====================
+    /** SHA-256 of an empty byte sequence, used only for unsupported platforms. */
     public static final String SHA256_PLACEHOLDER = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-    // Real hash for the built main native library (dist_native\fsr_native.dll)
-    // Computed from the actual DLL at build time: Get-FileHash src/main/cpp/dist_native/fsr_native.dll -Algorithm SHA256
-    public static final String SHA256_BUILT_WINDOWS = "74d1bf6ee0827aa7e99cc3e68afd7edd07cfac12a4c3a0bfa083b8b2d435d15d";
-
-    /**
-     * Flag indicating if we're running in DEVELOPMENT MODE with placeholder hashes.
-     * When true, security validation is disabled and a warning is logged at startup.
-     */
+    /** True only when the current platform has no build-generated native hash. */
     public static final boolean IS_DEVELOPMENT_MODE;
 
-    // Native library hashes - MUST BE UPDATED BEFORE PRODUCTION RELEASE!
-    // Run compute_hashes.ps1 to auto-fill these after building native libraries.
-    // Windows hashes are computed from dist_native/ and resources/native/windows/x64/
-    // macOS hashes remain placeholders until cross-platform builds are available.
-    public static final String SHA256_MAIN_NATIVE_WINDOWS; // fsr3_vulkanmod.dll / fsr3_jni.dll
-    // PLACEHOLDER: macOS native library hash defaults to SHA256_PLACEHOLDER because
-    // cross-platform CI builds for macOS are not yet available. When a macOS .dylib is
-    // built, compute its SHA-256 with: shasum -a 256 libfsr3_vulkanmod.dylib
-    // and replace the fallback in the static initializer below, or pass it via
-    // -Dframegeneration.hash.macos=<hash> at launch.
-    public static final String SHA256_MAIN_NATIVE_MACOS;   // libfsr3_vulkanmod.dylib
-    public static final String SHA256_AMD_VK_DLL;          // amd_fidelityfx_vk.dll
+    // Windows values are generated from the exact runtime files staged for this build.
+    public static final String SHA256_MAIN_NATIVE_WINDOWS = FSR3NativeBuildInfo.SHA256_MAIN_NATIVE_WINDOWS;
+    public static final String SHA256_AMD_VK_DLL = FSR3NativeBuildInfo.SHA256_AMD_VK_DLL;
+    // This mod is Windows-only; there is no macOS native build to hash.
+    public static final String SHA256_MAIN_NATIVE_MACOS = SHA256_PLACEHOLDER;
 
-    /**
-     * Computes SHA-256 hash of a file at the given path.
-     * Returns null if the file doesn't exist or cannot be read.
-     */
-    private static String computeFileSha256(String filePath) {
-        try {
-            java.io.File file = new java.io.File(filePath);
-            if (!file.exists()) {
-                LOGGER.debug("Hash source file not found: {}", filePath);
-                return null;
-            }
-            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-            try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
-                byte[] buffer = new byte[8192];
-                int bytesRead;
-                while ((bytesRead = fis.read(buffer)) != -1) {
-                    digest.update(buffer, 0, bytesRead);
-                }
-            }
-            byte[] hashBytes = digest.digest();
-            StringBuilder hexString = new StringBuilder();
-            for (byte b : hashBytes) {
-                String hex = Integer.toHexString(0xff & b);
-                if (hex.length() == 1) hexString.append('0');
-                hexString.append(hex);
-            }
-            LOGGER.info("Computed SHA-256 for {}: {}", filePath, hexString.toString());
-            return hexString.toString();
-        } catch (Exception e) {
-            LOGGER.warn("Failed to compute SHA-256 for {}: {}", filePath, e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * Computes SHA-256 hash of a loaded library (via its file path).
-     * This only works on Windows where we can get the DLL path from the module handle.
-     */
-    private static String computeLoadedLibrarySha256() {
-        try {
-            // Try to get the DLL path from system property (set by native loader)
-            String dllPath = System.getProperty("framegeneration.native.dll.path");
-            if (dllPath != null && !dllPath.isEmpty()) {
-                return computeFileSha256(dllPath);
-            }
-            // Fallback: try common locations
-            String[] commonPaths = {
-                "framegeneration_natives/fsr3_vulkanmod.dll",
-                "dist_native/fsr3_vulkanmod.dll",
-                "libs/fsr3_vulkanmod.dll"
-            };
-            String basePath = System.getProperty("user.dir", ".");
-            for (String path : commonPaths) {
-                String fullPath = basePath + "/" + path;
-                String hash = computeFileSha256(fullPath);
-                if (hash != null) return hash;
-            }
-            return null;
-        } catch (Exception e) {
-            LOGGER.debug("Could not compute loaded library hash: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    // Default to placeholders for development - WILL BE OVERRIDDEN in production builds
     static {
-        // Check if real hashes are provided via system properties (for CI/CD)
-        String winHash = System.getProperty("framegeneration.hash.windows");
-        String macHash = System.getProperty("framegeneration.hash.macos");
-        String amdHash = System.getProperty("framegeneration.hash.amd");
-
-        // Try to compute hash from loaded library if no explicit hash provided
-        if ((winHash == null || winHash.isEmpty() || SHA256_PLACEHOLDER.equals(winHash))) {
-            String computedHash = computeLoadedLibrarySha256();
-            if (computedHash != null) {
-                winHash = computedHash;
-                LOGGER.info("Auto-computed Windows DLL hash: {}", computedHash);
-            }
-        }
-
-        // Use system property values or fall back to auto-computed or built-in real hash
-        SHA256_MAIN_NATIVE_WINDOWS = (winHash != null && !winHash.isEmpty() && !SHA256_PLACEHOLDER.equals(winHash)) ? winHash : SHA256_BUILT_WINDOWS;
-        SHA256_MAIN_NATIVE_MACOS = (macHash != null && !macHash.isEmpty() && !SHA256_PLACEHOLDER.equals(macHash)) ? macHash : SHA256_PLACEHOLDER;
-        SHA256_AMD_VK_DLL = (amdHash != null && !amdHash.isEmpty() && !SHA256_PLACEHOLDER.equals(amdHash)) ? amdHash : "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78";
-
-        // Detect development mode - based on current platform's native library hashes
-        // Only check the hash for the current platform, not all platforms
-        // Can be overridden via system property: -Dframegeneration.devMode=true
         String devModeOverride = System.getProperty("framegeneration.devMode");
         if (devModeOverride != null) {
             IS_DEVELOPMENT_MODE = Boolean.parseBoolean(devModeOverride);
         } else {
             String osName = System.getProperty("os.name", "").toLowerCase();
-            boolean currentPlatformPlaceholder;
-            if (osName.contains("win")) {
-                currentPlatformPlaceholder = SHA256_PLACEHOLDER.equals(SHA256_MAIN_NATIVE_WINDOWS) ||
-                                             SHA256_PLACEHOLDER.equals(SHA256_AMD_VK_DLL);
-            } else {
-                currentPlatformPlaceholder = SHA256_PLACEHOLDER.equals(SHA256_MAIN_NATIVE_MACOS);
-            }
-            IS_DEVELOPMENT_MODE = currentPlatformPlaceholder;
+            IS_DEVELOPMENT_MODE = osName.contains("win")
+                ? SHA256_PLACEHOLDER.equals(SHA256_MAIN_NATIVE_WINDOWS)
+                : SHA256_PLACEHOLDER.equals(SHA256_MAIN_NATIVE_MACOS);
         }
 
-        // Log security warning in development mode
         if (IS_DEVELOPMENT_MODE) {
-            LOGGER.warn("================================================================");
-            LOGGER.warn("  SECURITY WARNING: DEVELOPMENT MODE");
-            LOGGER.warn("  FSR3 Mod is running with PLACEHOLDER SHA-256 hash values!");
-            LOGGER.warn("  Native library integrity validation is DISABLED.");
-            LOGGER.warn("  This is SAFE for development/testing ONLY.");
-            LOGGER.warn("  DO NOT distribute builds with placeholder hashes!");
-            LOGGER.warn("  To fix:");
-            LOGGER.warn("    1. Build native libraries");
-            LOGGER.warn("    2. Run: .\\compute_hashes.ps1");
-            LOGGER.warn("    3. Update SHA256_* constants in FSR3Constants.java");
-            LOGGER.warn("    4. Rebuild and test");
-            LOGGER.warn("================================================================");
+            LOGGER.warn("Native integrity validation has no build-generated hash for this platform");
         }
     }
 

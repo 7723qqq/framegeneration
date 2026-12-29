@@ -219,4 +219,23 @@ public class FSR3ConstantsTest {
         // Placeholder should be exactly 64 hex chars
         assertEquals(64, FSR3Constants.SHA256_PLACEHOLDER.length());
     }
+
+    @Test
+    @DisplayName("SDK version is injected by the native build")
+    void testSdkVersionComesFromGeneratedBuildInfo() {
+        assertEquals(FSR3NativeBuildInfo.FIDELITYFX_SDK_VERSION,
+                FSR3Constants.FIDELITYFX_SDK_VERSION);
+    }
+
+    @Test
+    @DisplayName("Windows native hashes come from generated build information")
+    void testWindowsHashesComeFromGeneratedBuildInfo() {
+        assertEquals(FSR3NativeBuildInfo.SHA256_MAIN_NATIVE_WINDOWS,
+                FSR3Constants.SHA256_MAIN_NATIVE_WINDOWS);
+        assertEquals(FSR3NativeBuildInfo.SHA256_AMD_VK_DLL,
+                FSR3Constants.SHA256_AMD_VK_DLL);
+        assertTrue(FSR3Constants.SHA256_MAIN_NATIVE_WINDOWS.matches("[0-9a-f]{64}"));
+        assertNotEquals(FSR3Constants.SHA256_PLACEHOLDER,
+                FSR3Constants.SHA256_MAIN_NATIVE_WINDOWS);
+    }
 }

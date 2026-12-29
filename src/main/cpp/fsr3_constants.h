@@ -19,6 +19,9 @@ constexpr const char* MOD_ID = "framegeneration";
 constexpr const char* MOD_NAME = "Frame Generation";
 constexpr const char* MOD_VERSION = "1.2.1";
 constexpr const char* MOD_BUILD_DATE = "2026-09-03";
+#ifdef FIDELITYFX_SDK_VERSION_STRING
+constexpr const char* FIDELITYFX_SDK_VERSION = FIDELITYFX_SDK_VERSION_STRING;
+#endif
 
 constexpr uint32_t DEFAULT_RENDER_WIDTH = 1920;
 constexpr uint32_t DEFAULT_RENDER_HEIGHT = 1080;
@@ -85,7 +88,7 @@ constexpr float DEPTH_BIAS_LARGE = 1.0f;
 constexpr size_t MIN_VALID_LIBRARY_SIZE = 1024;
 constexpr size_t MIN_MAIN_LIBRARY_SIZE = 10ULL * 1024ULL * 1024ULL;
 
-constexpr const char* NATIVE_LIBRARY_WINDOWS = "fsr3_vulkanmod.dll";
+constexpr const char* NATIVE_LIBRARY_WINDOWS = "fsr_native.dll";
 constexpr const char* NATIVE_LIBRARY_LINUX = "libfsr3_vulkanmod.so";
 constexpr const char* NATIVE_LIBRARY_MACOS = "libfsr3_vulkanmod.dylib";
 

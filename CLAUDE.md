@@ -72,7 +72,7 @@ cmake --build build_native --config Release
 | `src/main/cpp/fsr_jni_impl.cpp`                                   | JNI 协调（无 JNI 函数）                            |
 | `src/main/cpp/fsr_jni_shared_globals.h`                           | 同步原语池唯一权威                                   |
 | `src/main/cpp/CMakeLists.txt`                                     | 原生构建                                        |
-| `amdsdk/amdsdk/FidelityFX-SDK-release-FSR3-3.0.4/`                | 旧版 FFX SDK 参考路径                             |
+| `gradle.properties`                                               | `fidelityfx_sdk_version` 是 Java/C++/清单的唯一 SDK 版本来源 |
 
 ## 已知技术债（摘要，详见 AGENTS.md）
 

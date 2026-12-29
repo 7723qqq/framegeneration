@@ -23,13 +23,29 @@ bool createLightweightNNPipelineInternal(LightweightNNPipeline* pipeline, int sr
 }
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4AIUpscale(
-    JNIEnv* env, jclass clazz, jlong colorTexture, jlong outputTexture,
+    JNIEnv* env, jclass clazz,
+    jlong colorTexture, jlong depthTexture, jlong motionTexture, jlong exposureTexture,
+    jlong reactiveTexture, jlong transparencyTexture, jlong outputTexture,
     jint srcWidth, jint srcHeight, jint dstWidth, jint dstHeight,
+    jfloat jitterX, jfloat jitterY, jfloat motionScaleX, jfloat motionScaleY,
+    jlong frameIndex, jfloat deltaTimeMs, jfloat exposureValue, jboolean reset,
+    jfloat cameraNear, jfloat cameraFar, jfloat cameraFovRadians,
+    jfloat cameraPosX, jfloat cameraPosY, jfloat cameraPosZ,
+    jfloat cameraUpX, jfloat cameraUpY, jfloat cameraUpZ,
+    jfloat cameraRightX, jfloat cameraRightY, jfloat cameraRightZ,
+    jfloat cameraForwardX, jfloat cameraForwardY, jfloat cameraForwardZ,
     jboolean enableEdgeEnhancement, jboolean enableColorCorrection) {
     FSR_JNI_ENV_CHECK(env, JNI_FALSE);
-    if (colorTexture == 0 || outputTexture == 0) {
-        LOGE("[executeFSR4AIUpscale] Invalid texture handles: color=%llX, output=%llX",
-              (unsigned long long)colorTexture, (unsigned long long)outputTexture);
+    if (colorTexture == 0 || depthTexture == 0 || motionTexture == 0
+            || reactiveTexture == 0 || transparencyTexture == 0 || outputTexture == 0) {
+        LOGE("[executeFSR4AIUpscale] Incomplete temporal texture handles");
+        return JNI_FALSE;
+    }
+    if (motionScaleX == 0.0f || motionScaleY == 0.0f || frameIndex < 0
+            || deltaTimeMs < 0.0f || exposureValue <= 0.0f || cameraNear <= 0.0f
+            || cameraFar <= cameraNear || cameraFovRadians <= 0.0f
+            || cameraFovRadians >= 3.14159265358979323846f) {
+        LOGE("[executeFSR4AIUpscale] Invalid temporal/camera parameters");
         return JNI_FALSE;
     }
     if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) {
@@ -51,6 +67,11 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4A
     }
 
     VkImage inputImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(colorTexture));
+    VkImage depthImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(depthTexture));
+    VkImage motionImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(motionTexture));
+    VkImage exposureImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(exposureTexture));
+    VkImage reactiveImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(reactiveTexture));
+    VkImage transparencyImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(transparencyTexture));
     VkImage outputImage = reinterpret_cast<VkImage>(static_cast<uintptr_t>(outputTexture));
 
     if (fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice() == VK_NULL_HANDLE || fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getQueue() == VK_NULL_HANDLE) {
@@ -87,26 +108,7 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4A
         return JNI_FALSE;
     }
 
-    VkImageMemoryBarrier inputBarrier = {};
-    inputBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    inputBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    inputBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    inputBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    inputBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    inputBarrier.image = inputImage;
-    inputBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    inputBarrier.subresourceRange.baseMipLevel = 0;
-    inputBarrier.subresourceRange.levelCount = 1;
-    inputBarrier.subresourceRange.baseArrayLayer = 0;
-    inputBarrier.subresourceRange.layerCount = 1;
-    inputBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    inputBarrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-
-    vkCmdPipelineBarrier(cmdBuffer,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         0, 0, nullptr, 0, nullptr, 1, &inputBarrier);
-
+    // Color/depth/motion/mask inputs are required to be shader-readable by the caller.
     VkImageMemoryBarrier outputBarrier = {};
     outputBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     outputBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -129,14 +131,37 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4A
 
     FSR4DispatchParams dispatchParams = {};
     dispatchParams.colorTexture = reinterpret_cast<void*>(inputImage);
-    dispatchParams.depthTexture = nullptr;
-    dispatchParams.motionTexture = nullptr;
+    dispatchParams.depthTexture = reinterpret_cast<void*>(depthImage);
+    dispatchParams.motionTexture = reinterpret_cast<void*>(motionImage);
+    dispatchParams.exposureTexture = reinterpret_cast<void*>(exposureImage);
+    dispatchParams.reactiveMaskTexture = reinterpret_cast<void*>(reactiveImage);
+    dispatchParams.transparencyMaskTexture = reinterpret_cast<void*>(transparencyImage);
     dispatchParams.outputTexture = reinterpret_cast<void*>(outputImage);
-    dispatchParams.jitterX = 0.0f;
-    dispatchParams.jitterY = 0.0f;
-    dispatchParams.frameIndex = GetFrameIndex();
-    dispatchParams.deltaTime = g_frameTimeDelta.load();
-    dispatchParams.exposureValue = 1.0f;
+    dispatchParams.jitterX = jitterX;
+    dispatchParams.jitterY = jitterY;
+    dispatchParams.motionVectorScaleX = motionScaleX;
+    dispatchParams.motionVectorScaleY = motionScaleY;
+    dispatchParams.frameIndex = static_cast<uint64_t>(frameIndex);
+    dispatchParams.deltaTime = deltaTimeMs;
+    dispatchParams.exposureValue = exposureValue;
+    dispatchParams.preExposure = exposureValue;
+    dispatchParams.reset = reset == JNI_TRUE ? 1 : 0;
+    dispatchParams.cameraNear = cameraNear;
+    dispatchParams.cameraFar = cameraFar;
+    dispatchParams.cameraFovVerticalRadians = cameraFovRadians;
+    dispatchParams.viewSpaceToMetersFactor = 1.0f;
+    dispatchParams.cameraPosition[0] = cameraPosX;
+    dispatchParams.cameraPosition[1] = cameraPosY;
+    dispatchParams.cameraPosition[2] = cameraPosZ;
+    dispatchParams.cameraUp[0] = cameraUpX;
+    dispatchParams.cameraUp[1] = cameraUpY;
+    dispatchParams.cameraUp[2] = cameraUpZ;
+    dispatchParams.cameraRight[0] = cameraRightX;
+    dispatchParams.cameraRight[1] = cameraRightY;
+    dispatchParams.cameraRight[2] = cameraRightZ;
+    dispatchParams.cameraForward[0] = cameraForwardX;
+    dispatchParams.cameraForward[1] = cameraForwardY;
+    dispatchParams.cameraForward[2] = cameraForwardZ;
     dispatchParams.flags = 0;
     if (enableEdgeEnhancement) dispatchParams.flags |= FSR4_FLAG_ENABLE_EDGE_ENHANCEMENT;
     if (enableColorCorrection) dispatchParams.flags |= FSR4_FLAG_ENABLE_COLOR_CORRECTION;
@@ -168,10 +193,25 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4A
     }
 
     if (!g_fencePool.waitForFence(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), fence)) {
-        LOGW("[executeFSR4AIUpscale] Fence wait failed, falling back to queue wait idle");
+        LOGE("[executeFSR4AIUpscale] Layout fence wait failed; command buffer ownership is retained");
+        return JNI_FALSE;
     }
 
     vkFreeCommandBuffers(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getCommandPool(), 1, &cmdBuffer);
+
+    cmdBuffer = VK_NULL_HANDLE;
+    result = vkAllocateCommandBuffers(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), &allocInfo, &cmdBuffer);
+    if (result != VK_SUCCESS) {
+        LOGE("[executeFSR4AIUpscale] Failed to allocate dispatch command buffer: %d", result);
+        return JNI_FALSE;
+    }
+    result = vkBeginCommandBuffer(cmdBuffer, &beginInfo);
+    if (result != VK_SUCCESS) {
+        LOGE("[executeFSR4AIUpscale] Failed to begin dispatch command buffer: %d", result);
+        vkFreeCommandBuffers(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getCommandPool(), 1, &cmdBuffer);
+        return JNI_FALSE;
+    }
+    dispatchParams.commandBuffer = reinterpret_cast<void*>(cmdBuffer);
 
     auto dispatchStart = std::chrono::high_resolution_clock::now();
 
@@ -183,27 +223,6 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4A
     if (fsr4Result != FSR4_OK) {
         LOGE("[executeFSR4AIUpscale] FSR4_Dispatch failed: %d (%s), time=%.2fms",
               fsr4Result, FSR4_ErrorToString(fsr4Result), dispatchTimeMs);
-        return JNI_FALSE;
-    }
-
-    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocInfo.commandPool = fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getCommandPool();
-    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocInfo.commandBufferCount = 1;
-
-    cmdBuffer = VK_NULL_HANDLE;
-    result = vkAllocateCommandBuffers(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), &allocInfo, &cmdBuffer);
-    if (result != VK_SUCCESS) {
-        LOGE("[executeFSR4AIUpscale] Failed to allocate command buffer for present barrier: %d", result);
-        return JNI_FALSE;
-    }
-
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-    result = vkBeginCommandBuffer(cmdBuffer, &beginInfo);
-    if (result != VK_SUCCESS) {
-        LOGE("[executeFSR4AIUpscale] Failed to begin command buffer for present barrier: %d", result);
         vkFreeCommandBuffers(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getCommandPool(), 1, &cmdBuffer);
         return JNI_FALSE;
     }
@@ -254,7 +273,8 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_executeFSR4A
     }
 
     if (!g_fencePool.waitForFence(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), presentFence)) {
-        LOGW("[executeFSR4AIUpscale] Present fence wait failed");
+        LOGE("[executeFSR4AIUpscale] Present fence wait failed; command buffer ownership is retained");
+        return JNI_FALSE;
     }
 
     vkFreeCommandBuffers(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getCommandPool(), 1, &cmdBuffer);

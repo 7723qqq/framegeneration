@@ -36,16 +36,15 @@ public class SharedResourceManager {
         return vkImageId;
     }
 
-    public static long[] getSharedImageSize(long vkImageId) {
+    public static long getSharedImageSize(long vkImageId) {
         try {
-            long size = FSR3Native.nativeGetVulkanSharedImageSize(vkImageId);
-            return new long[]{size};
+            return FSR3Native.nativeGetVulkanSharedImageSize(vkImageId);
         } catch (UnsatisfiedLinkError e) {
             FSR3Logger.error("[SharedResourceManager] nativeGetVulkanSharedImageSize native not found: {}", e.getMessage());
-            return new long[0];
+            return 0;
         } catch (Exception e) {
             FSR3Logger.error("[SharedResourceManager] Failed to get shared image size", e);
-            return new long[0];
+            return 0;
         }
     }
 

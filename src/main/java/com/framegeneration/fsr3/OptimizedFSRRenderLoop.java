@@ -35,6 +35,7 @@ public class OptimizedFSRRenderLoop {
     private final OptimizedFSRFramePacing framePacing;
     private final AtomicInteger frameCount = new AtomicInteger(0);
     private final AtomicInteger currentFrameId = new AtomicInteger(0);
+    private long interpolationFrameId = 0;
     private static final AtomicBoolean frameProcessingGuard = new AtomicBoolean(false);
 
     private volatile ExecutorService asyncExecutor = null;
@@ -61,6 +62,8 @@ public class OptimizedFSRRenderLoop {
 
     private Minecraft cachedMc = null;
     private Object originalRenderTarget = null;
+    private Runnable restoreOriginalRenderTarget = () -> {};
+    private boolean openGLStateSaved = false;
 
     // =========================================================================
     // Constructor
@@ -215,7 +218,8 @@ public class OptimizedFSRRenderLoop {
             java.util.function.BooleanSupplier validatePreconditions,
             java.util.function.Supplier<Object> getMainRenderTarget,
             java.util.function.BiConsumer<Exception, String> handleRenderException,
-            Runnable processCompletedFramesCallback) {
+            Runnable processCompletedFramesCallback,
+            Runnable restoreOriginalRenderTarget) {
 
         FSR3Logger.debug("=== beginFrame() started ===");
 
@@ -251,7 +255,8 @@ public class OptimizedFSRRenderLoop {
 
         FSR3Logger.debug("beginFrame() validation passed");
 
-        long startTime = System.nanoTime();
+        framePacing.recordFrameHead(System.nanoTime());
+        this.restoreOriginalRenderTarget = restoreOriginalRenderTarget;
 
         try {
             if (cachedMc == null) {
@@ -261,6 +266,7 @@ public class OptimizedFSRRenderLoop {
 
             if (cachedMc == null || cachedMc.level == null) {
                 FSR3Logger.debug("beginFrame() skipped, Minecraft or level is null");
+                abortFrame();
                 return;
             }
 
@@ -281,20 +287,23 @@ public class OptimizedFSRRenderLoop {
                 processCompletedFramesCallback.run();
             }
 
-            // Update jitter
             int frameId = currentFrameId.incrementAndGet();
-            float jitterScale = 1.0f / config.getRenderScale();
-            float haltonX = halton(frameId, OptimizedFSRConfig.HALTON_BASE_X);
-            float haltonY = halton(frameId, OptimizedFSRConfig.HALTON_BASE_Y);
-            config.setJitterX((haltonX - 0.5f) * 2.0f * jitterScale);
-            config.setJitterY((haltonY - 0.5f) * 2.0f * jitterScale);
-            config.getCameraJitter().updateJitter(frameId);
+            FSR3CameraJitter cameraJitter = config.getCameraJitter();
+            if (!cameraJitter.isInitialized()
+                    || cameraJitter.getRenderWidth() != lowResWidth
+                    || cameraJitter.getRenderHeight() != lowResHeight) {
+                cameraJitter.initialize(lowResWidth, lowResHeight);
+            }
+            cameraJitter.updateJitter(frameId, 1.0f / config.getRenderScale());
+            FSR3CameraJitter.updateMipBias(lowResWidth, config.getDisplayWidth());
+            config.setJitter(cameraJitter.getCurrentJitterX(), cameraJitter.getCurrentJitterY());
 
             FSR3Logger.debug("beginFrame() saving render target");
             originalRenderTarget = getMainRenderTarget.get();
 
-            // Save OpenGL state
+            // Save OpenGL state before changing any framebuffer binding.
             saveOpenGLState();
+            openGLStateSaved = true;
 
             // Key step: bind lowResBuffer, Minecraft will render to it
             if (config.isZeroCopyEnabled() && config.isFsr3ZeroCopyInitialized()
@@ -312,15 +321,12 @@ public class OptimizedFSRRenderLoop {
 
             FSR3Logger.debug("beginFrame() completed - Minecraft will render to lowResBuffer (low resolution)");
 
-            framePacing.setLastFrameTime(System.nanoTime() - startTime);
             FSR3Logger.debug("=== beginFrame() completed ===");
 
         } catch (Throwable t) {
             FSR3Logger.error("beginFrame() error: {}", t.getMessage(), t);
+            abortFrame();
             handleRenderException.accept(new RuntimeException(t), "beginFrame");
-            frameProcessingGuard.set(false);
-        } finally {
-            config.getInterop().resetConsecutiveErrors();
         }
     }
 
@@ -337,19 +343,18 @@ public class OptimizedFSRRenderLoop {
      * @param performStandardFSR           callback for standard FSR processing
      * @param performZeroCopyFSRAsync      callback for async zero-copy FSR dispatch
      * @param blitToScreen                 callback to blit results to screen
-     * @param restoreOriginalRenderTarget  callback to restore the original render target
      */
     public void endFrame(
             java.util.function.BooleanSupplier validatePreconditions,
             java.util.function.BiConsumer<Exception, String> handleRenderException,
-            Runnable performZeroCopyFSR,
-            Runnable performStandardFSR,
-            java.util.function.Consumer<PendingFrame> performZeroCopyFSRAsync,
-            Runnable blitToScreen,
-            Runnable restoreOriginalRenderTarget) {
+            java.util.function.BooleanSupplier performZeroCopyFSR,
+            java.util.function.BooleanSupplier performStandardFSR,
+            java.util.function.Predicate<PendingFrame> performZeroCopyFSRAsync,
+            java.util.function.BooleanSupplier blitToScreen) {
 
         if (!config.isInitialized()) {
-            FSR3Logger.debug("endFrame() skipped, not initialized");
+            FSR3Logger.debug("endFrame() aborted, not initialized");
+            abortFrame();
             return;
         }
 
@@ -358,23 +363,18 @@ public class OptimizedFSRRenderLoop {
         }
 
         if (!RenderSystem.isOnRenderThread()) {
-            FSR3Logger.debug("endFrame() skipped, not on render thread");
-            frameProcessingGuard.set(false);
+            FSR3Logger.error("endFrame() cannot finish GL state off the render thread; abort remains pending");
             return;
         }
 
         if (!validatePreconditions.getAsBoolean()) {
-            FSR3Logger.warn("endFrame() skipped, preconditions failed");
-            restoreOpenGLState();
-            frameProcessingGuard.set(false);
+            FSR3Logger.warn("endFrame() aborted, preconditions failed");
+            abortFrame();
             return;
         }
 
         int currentCount = frameCount.incrementAndGet();
         boolean shouldLog = (currentCount % 60 == 0);
-
-        // Capture frame start time for adaptive pacing
-        framePacing.setLastFrameStartTime(System.nanoTime());
 
         if (shouldLog) {
             FSR3Logger.info("=== endFrame() frame {} started === (zeroCopy={}, fsr3Init={})",
@@ -393,18 +393,27 @@ public class OptimizedFSRRenderLoop {
                 FSR3Logger.info("Executing standard FSR (OpenGL fallback)");
             }
             try {
-                performStandardFSR.run();
+                long dispatchStartNs = System.nanoTime();
+                boolean dispatched = performStandardFSR.getAsBoolean();
+                framePacing.recordDispatchWork(System.nanoTime() - dispatchStartNs);
+                if (!dispatched) {
+                    handleRenderException.accept(new RuntimeException("Standard FSR dispatch failed"), "endFrame-standardFSR");
+                    return;
+                }
                 framePacing.applyFramePacingWait();
-                blitToScreen.run();
+                if (!blitToScreen.getAsBoolean()) {
+                    handleRenderException.accept(new RuntimeException("Standard FSR output blit failed"), "endFrame-standardFSR-blit");
+                    return;
+                }
                 framePacing.recordFramePacingStatsAndFallback(
                         config.isFrameGenerationEnabled(), config.isZeroCopyEnabled());
+                config.getInterop().resetConsecutiveErrors();
             } catch (Exception e) {
                 FSR3Logger.error("Standard FSR error: {}", e.getMessage());
                 handleRenderException.accept(e, "endFrame-standardFSR");
             } finally {
-                restoreOpenGLState();
+                abortFrame();
             }
-            frameProcessingGuard.set(false);
             return;
         }
 
@@ -428,12 +437,15 @@ public class OptimizedFSRRenderLoop {
 
             // Debt fix: feed the freshly rendered depth into the shared Vulkan
             // depth image before any native dispatch consumes it.
-            blitDepthToSharedDepthImage();
+            if (!blitDepthToSharedDepthImage()) {
+                handleRenderException.accept(new RuntimeException("Shared depth blit failed"), "endFrame-depthBlit");
+                return;
+            }
 
             // Sync rides on the native internal timeline semaphore (signaled
             // from the adopted input texture inside the dispatch, waited on
             // the output before GL may read it). Java owns no semaphores here.
-            float deltaTime = framePacing.getLastFrameTime() / 1_000_000.0f;
+            float deltaTime = framePacing.getLastFrameDeltaMs();
 
             PendingFrame pendingFrame = new PendingFrame(
                     currentFrameId.get(), config.getJitterX(), config.getJitterY(),
@@ -448,28 +460,48 @@ public class OptimizedFSRRenderLoop {
             // pipelined, so an extra Java-side queue adds no throughput.
             // GPU-side ordering for the following blit is enforced by the
             // native GL wait enqueued during dispatch.
-            performZeroCopyFSR.run();
+            long dispatchStartNs = System.nanoTime();
+            boolean dispatched = performZeroCopyFSR.getAsBoolean();
+            framePacing.recordDispatchWork(System.nanoTime() - dispatchStartNs);
+            if (!dispatched) {
+                handleRenderException.accept(new RuntimeException("Zero-copy FSR dispatch failed"), "endFrame-zeroCopy-dispatch");
+                return;
+            }
             pendingFrame.completed.set(true);
 
             framePacing.applyFramePacingWait();
-            blitToScreen.run();
-            framePacing.recordFramePacingStatsAndFallback(
-                    config.isFrameGenerationEnabled(), config.isZeroCopyEnabled());
+            if (!blitToScreen.getAsBoolean()) {
+                handleRenderException.accept(new RuntimeException("Zero-copy FSR output blit failed"), "endFrame-zeroCopy-blit");
+                return;
+            }
             pendingFrame.blitted.set(true);
 
-            // Frame interpolation runs on the render thread (GL/Vulkan single-thread requirement)
-            dispatchOfficialFrameInterpolation(pendingFrame);
+            var officialFG = com.framegeneration.fsr3.official.FSR3OfficialFrameGen.getInstance();
+            if (config.isFrameGenerationEnabled() && officialFG.isInitialized()) {
+                if (!officialFG.isOpticalFlowInitialized() || !officialFG.isFrameInterpolationInitialized()
+                        || !dispatchOfficialFrameInterpolation(pendingFrame)) {
+                    handleRenderException.accept(
+                            new RuntimeException("Official optical-flow/frame-interpolation pipeline failed"),
+                            "endFrame-officialFrameInterpolation");
+                    return;
+                }
+                if (!blitToScreen.getAsBoolean()) {
+                    handleRenderException.accept(
+                            new RuntimeException("Interpolated frame output blit failed"),
+                            "endFrame-interpolatedBlit");
+                    return;
+                }
+            }
+
+            framePacing.recordFramePacingStatsAndFallback(
+                    config.isFrameGenerationEnabled(), config.isZeroCopyEnabled());
+            config.getInterop().resetConsecutiveErrors();
 
         } catch (Exception e) {
             FSR3Logger.error("endFrame() error: {}", e.getMessage(), e);
             handleRenderException.accept(e, "endFrame-zeroCopy");
         } finally {
-            frameProcessingGuard.set(false);
-            if (originalRenderTarget != null) {
-                restoreOriginalRenderTarget.run();
-                FSR3Logger.debug("endFrame: restored original render target");
-            }
-            restoreOpenGLState();
+            abortFrame();
         }
     }
 
@@ -484,14 +516,15 @@ public class OptimizedFSRRenderLoop {
      * Must run on the render thread before the render-complete semaphore is
      * signaled.
      */
-    private void blitDepthToSharedDepthImage() {
+    private boolean blitDepthToSharedDepthImage() {
         FSRFrameBuffer lowRes = config.getLowResBuffer();
         FSRFrameBuffer depthFbo = config.getDepthBuffer();
         if (lowRes == null || !lowRes.isInitialized()
                 || depthFbo == null || !depthFbo.isInitialized()) {
-            FSR3Logger.debug("blitDepthToSharedDepthImage skipped (lowRes or depth FBO not ready)");
-            return;
+            FSR3Logger.error("blitDepthToSharedDepthImage failed: lowRes or depth FBO not ready");
+            return false;
         }
+        boolean success = false;
         try {
             GL11.glDisable(GL11.GL_SCISSOR_TEST);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, lowRes.getFrameBufferId());
@@ -499,11 +532,14 @@ public class OptimizedFSRRenderLoop {
             GL30.glBlitFramebuffer(0, 0, lowRes.getWidth(), lowRes.getHeight(),
                     0, 0, depthFbo.getWidth(), depthFbo.getHeight(),
                     GL30.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
-            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+            success = true;
         } catch (Exception e) {
             FSR3Logger.error("blitDepthToSharedDepthImage failed: {}", e.getMessage());
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
         }
+        return success;
     }
 
     // =========================================================================
@@ -553,24 +589,45 @@ public class OptimizedFSRRenderLoop {
     }
 
     // =========================================================================
-    // Halton sequence helper
-    // =========================================================================
-
-    private float halton(int index, int base) {
-        float result = 0.0f;
-        float f = 1.0f / base;
-        int i = index;
-        while (i > 0) {
-            result += f * (i % base);
-            i /= base;
-            f /= base;
-        }
-        return result;
-    }
-
-    // =========================================================================
     // Frame processing guard
     // =========================================================================
+
+    /**
+     * Releases a partially or fully begun frame without producing output.
+     * GL restoration is render-thread-only and every cleanup step is attempted.
+     */
+    public void abortFrame() {
+        if (!RenderSystem.isOnRenderThread()) {
+            FSR3Logger.error("abortFrame() requires the render thread; frame state remains pending");
+            return;
+        }
+        if (!frameProcessingGuard.getAndSet(false)) {
+            return;
+        }
+
+        boolean restoreState = openGLStateSaved;
+        openGLStateSaved = false;
+        try {
+            if (restoreState && originalRenderTarget != null) {
+                try {
+                    restoreOriginalRenderTarget.run();
+                } catch (Throwable t) {
+                    FSR3Logger.error("abortFrame() failed to restore the original render target: {}", t.getMessage(), t);
+                }
+            }
+        } finally {
+            try {
+                if (restoreState) {
+                    restoreOpenGLState();
+                }
+            } catch (Throwable t) {
+                FSR3Logger.error("abortFrame() failed to restore OpenGL state: {}", t.getMessage(), t);
+            } finally {
+                originalRenderTarget = null;
+                restoreOriginalRenderTarget = () -> {};
+            }
+        }
+    }
 
     public static boolean isFrameProcessing() {
         return frameProcessingGuard.get();
@@ -588,85 +645,35 @@ public class OptimizedFSRRenderLoop {
     // Official FFX Frame Interpolation
     // =========================================================================
 
-    private void dispatchOfficialFrameInterpolation(PendingFrame frame) {
+    private boolean dispatchOfficialFrameInterpolation(PendingFrame frame) {
         var officialFG = com.framegeneration.fsr3.official.FSR3OfficialFrameGen.getInstance();
-        if (!officialFG.isFrameInterpolationInitialized()) return;
-        if (!config.isFrameGenerationEnabled()) return;
-
-        try {
-            // The manager interpolates from/to its own internal images, so the
-            // output view must be the manager's own — pairing it with any
-            // other image is undefined behavior (previously a VkImage was
-            // passed where a view was required).
-            long outputView;
-            try {
-                outputView = FSR3Native.nativeGetFrameInterpolationOutputView();
-            } catch (UnsatisfiedLinkError e) {
-                FSR3Logger.debug("Frame interpolation output view accessor missing: {}", e.getMessage());
-                return;
-            }
-            if (outputView == 0) {
-                FSR3Logger.debug("Frame interpolation skipped: no output view");
-                return;
-            }
-
-            long sharedOutput = config.getVkSharedOutputImage();
-            if (sharedOutput == 0) {
-                FSR3Logger.debug("Frame interpolation skipped: no shared output image");
-                return;
-            }
-
-            // Feed the freshly upscaled frame, interpolate, copy back.
-            // Present-back leaves the shared image SHADER_READ_ONLY, matching
-            // the upscale dispatch final layout for the GL blit path.
-            boolean fed;
-            try {
-                fed = FSR3Native.nativeFeedFrameInterpolationInput(sharedOutput);
-            } catch (UnsatisfiedLinkError e) {
-                FSR3Logger.debug("Frame interpolation feed accessor missing: {}", e.getMessage());
-                return;
-            }
-            if (!fed) {
-                FSR3Logger.debug("Frame interpolation feed failed for frame {}", frame.frameId);
-                return;
-            }
-
-            FSR3Native.nativePrepareFrameForInterpolation(0L, 0L, 0L);
-
-            var depthMgr = com.framegeneration.fsr3.depth.FSR3DepthBufferManager.getInstance();
-            float cameraNear = depthMgr.getNearPlane();
-            float cameraFar = depthMgr.getFarPlane();
-            float cameraFov = 70.0f;
-            try {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc != null && mc.options != null) {
-                    cameraFov = (float) mc.options.fov().get();
-                }
-            } catch (Exception ignored) {}
-
-            float frameTimeSec = frame.deltaTime;
-            float fovRadians = (float) Math.toRadians(cameraFov);
-            boolean reset = frame.frameId % 120 == 0;
-
-            boolean dispatched = officialFG.dispatchFrameInterpolation(
-                    0L, 0L, 0L, outputView,
-                    frameTimeSec, frame.frameId, reset,
-                    cameraNear, cameraFar, fovRadians);
-            if (!dispatched) {
-                FSR3Logger.debug("Frame interpolation dispatch failed for frame {}", frame.frameId);
-                return;
-            }
-
-            try {
-                if (!FSR3Native.nativePresentFrameInterpolationOutput(sharedOutput)) {
-                    FSR3Logger.debug("Frame interpolation present-back failed for frame {}", frame.frameId);
-                }
-            } catch (UnsatisfiedLinkError e) {
-                FSR3Logger.debug("Frame interpolation present accessor missing: {}", e.getMessage());
-            }
-        } catch (Exception e) {
-            FSR3Logger.error("Frame interpolation dispatch failed: {}", e.getMessage());
+        if (!config.isFrameGenerationEnabled()
+                || !officialFG.isOpticalFlowInitialized()
+                || !officialFG.isFrameInterpolationInitialized()) {
+            return false;
         }
+
+        FSR3CameraJitter.FrameSnapshot snapshot = FSR3CameraJitter.getCurrentFrameSnapshot();
+        long sharedOutput = config.getVkSharedOutputImage();
+        long sharedDepth = config.getVkSharedDepthImage();
+        long sharedMotion = config.getVkSharedMotionImage();
+        if (snapshot == null || !snapshot.isValidFor((int) frame.frameId)
+                || sharedOutput == 0 || sharedDepth == 0 || sharedMotion == 0) {
+            FSR3Logger.error("Frame interpolation inputs are incomplete for frame {}", frame.frameId);
+            return false;
+        }
+
+        long nextInterpolationFrameId = interpolationFrameId + 1;
+        boolean processed = officialFG.processFrame(
+                sharedOutput, sharedDepth, sharedMotion,
+                snapshot.jitterX(), snapshot.jitterY(), frame.deltaTime,
+                nextInterpolationFrameId, snapshot.reset(),
+                snapshot.camera().nearPlane(), snapshot.camera().farPlane(),
+                snapshot.camera().verticalFovRadians(), snapshot.transform());
+        if (processed) {
+            interpolationFrameId = nextInterpolationFrameId;
+        }
+        return processed;
     }
 
     // =========================================================================
@@ -674,10 +681,13 @@ public class OptimizedFSRRenderLoop {
     // =========================================================================
 
     public void cleanup() {
+        abortFrame();
         shutdownAsyncExecutor();
         frameCount.set(0);
         currentFrameId.set(0);
+        interpolationFrameId = 0;
         frameProcessingGuard.set(false);
+        openGLStateSaved = false;
         cachedMc = null;
         originalRenderTarget = null;
     }

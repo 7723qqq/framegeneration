@@ -484,16 +484,16 @@ void FSR3ResourceManager::executeOneTimeCommands(std::function<void(VkCommandBuf
     auto& deviceManager = fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager();
     VkDevice device = deviceManager.getDevice();
     VkQueue queue = deviceManager.getQueue();
-    VkCommandPool commandPool = deviceManager.getCommandPool();
+    VkCommandPool pool = deviceManager.getCommandPool();
 
-    if (!device || !commandPool || !queue) {
+    if (!device || !pool || !queue) {
         std::cerr << "[FSR3ResourceManager] executeOneTimeCommands: Invalid Vulkan context" << std::endl;
         return;
     }
 
     VkCommandBufferAllocateInfo allocInfo = {};
     allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocInfo.commandPool = commandPool;
+    allocInfo.commandPool = pool;
     allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocInfo.commandBufferCount = 1;
 
@@ -511,7 +511,7 @@ void FSR3ResourceManager::executeOneTimeCommands(std::function<void(VkCommandBuf
     result = vkBeginCommandBuffer(commandBuffer, &beginInfo);
     if (result != VK_SUCCESS) {
         std::cerr << "[FSR3ResourceManager] vkBeginCommandBuffer failed: " << result << std::endl;
-        vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+        vkFreeCommandBuffers(device, pool, 1, &commandBuffer);
         return;
     }
 
@@ -520,7 +520,7 @@ void FSR3ResourceManager::executeOneTimeCommands(std::function<void(VkCommandBuf
     result = vkEndCommandBuffer(commandBuffer);
     if (result != VK_SUCCESS) {
         std::cerr << "[FSR3ResourceManager] vkEndCommandBuffer failed: " << result << std::endl;
-        vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+        vkFreeCommandBuffers(device, pool, 1, &commandBuffer);
         return;
     }
 
@@ -537,13 +537,13 @@ void FSR3ResourceManager::executeOneTimeCommands(std::function<void(VkCommandBuf
     if (result != VK_SUCCESS) {
         std::cerr << "[FSR3ResourceManager] vkQueueSubmit failed: " << result << std::endl;
         vkDestroyFence(device, fence, nullptr);
-        vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+        vkFreeCommandBuffers(device, pool, 1, &commandBuffer);
         return;
     }
     vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
     vkDestroyFence(device, fence, nullptr);
 
-    vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+    vkFreeCommandBuffers(device, pool, 1, &commandBuffer);
 }
 
 void FSR3ResourceManager::initialize(const VulkanContext& context) {

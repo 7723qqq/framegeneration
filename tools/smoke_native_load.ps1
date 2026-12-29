@@ -76,12 +76,13 @@ function Write-EnvError {
 
 function Get-JdkToolPath {
     param([string]$ToolName)
-    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    # JAVA_HOME 优先：本项目的原生探针要求 JDK 17，而 PATH 上常见的 java 可能是 JDK 8。
     if ($env:JAVA_HOME) {
         $candidate = Join-Path $env:JAVA_HOME "bin\$ToolName.exe"
         if (Test-Path $candidate) { return $candidate }
     }
+    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
     return $null
 }
 
@@ -156,18 +157,17 @@ function Get-NtStatusDescription {
 # -----------------------------------------------------------------------------
 
 if (-not $DllPath) {
-    $nativeDir = Join-Path $RepoRoot 'src\main\resources\native\windows\x64'
-    $preferred = Join-Path $nativeDir 'fsr3_vulkanmod.dll'   # FSR3Constants.NATIVE_LIBRARY_WINDOWS
-    $fallback = Join-Path $nativeDir 'fsr_native.dll'
-    if (Test-Path $preferred) {
-        $DllPath = $preferred
+    $staged = Join-Path $RepoRoot 'build\native-runtime\fsr_native.dll'
+    $built = Join-Path $RepoRoot 'src\main\cpp\dist_native\fsr_native.dll'
+    $prebuilt = Join-Path $RepoRoot 'src\main\resources\native\windows\x64\fsr_native.dll'
+    if (Test-Path $staged) {
+        $DllPath = $staged
     }
-    elseif (Test-Path $fallback) {
-        $DllPath = $fallback
-        Write-Host "提示: 未找到 fsr3_vulkanmod.dll，回退到 fsr_native.dll" -ForegroundColor Yellow
+    elseif (Test-Path $built) {
+        $DllPath = $built
     }
     else {
-        $DllPath = $preferred
+        $DllPath = $prebuilt
     }
 }
 
@@ -335,7 +335,7 @@ $stderrFile = Join-Path $tempRoot 'stderr.txt'
 
 # -XX:ErrorFile 把 hs_err 直接写进临时目录：仓库根已经躺了 12 个 hs_err_pid*.log，
 #               默认行为（写当前工作目录）只会让它继续增殖。
-# -XX:-CreateCoredumpOnCrash 避免顺带生成几百 MB 的 minidump。
+# -XX:-CreateCoredumpOnCrash 避免顺带生成几百 MB 的 minidump（JDK 17 官方选项）。
 # -XX:-ShowMessageBoxOnError 避免崩溃时弹模态框把子进程挂到超时。
 # -Xcheck:jni 会显著改变 JNI 行为并放大误报，这里刻意不启用。
 #

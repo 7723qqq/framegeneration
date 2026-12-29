@@ -35,7 +35,7 @@ TEST(OfficialFrameGenTest, PrepareFrameOnUninitializedFails) {
     bool result = manager->prepareFrame(
         reinterpret_cast<VkCommandBuffer>(0x1),
         VK_NULL_HANDLE, VK_NULL_HANDLE,
-        0.0f, 0.0f, 16.6f, 0.1f, 1000.0f, 70.0f, 0);
+        0.0f, 0.0f, 16.6f, 0.1f, 1000.0f, 1.0472f, fsr3::FrameGenCameraPose{}, 0);
     EXPECT_FALSE(result);
 }
 
@@ -105,7 +105,7 @@ TEST(OfficialFrameGenTest, FrameGenResourcesStructHasAllFields) {
     resources.reconstructedPrevDepth = VK_NULL_HANDLE;
     resources.disocclusionMask = VK_NULL_HANDLE;
     resources.outputFrame = VK_NULL_HANDLE;
-    resources.previousInterpolationSource = VK_NULL_HANDLE;
+    resources.interpolatedFrame = VK_NULL_HANDLE;
 
     EXPECT_EQ(resources.opticalFlowVector, VK_NULL_HANDLE);
     EXPECT_EQ(resources.outputFrame, VK_NULL_HANDLE);
@@ -123,6 +123,14 @@ TEST(OfficialFrameGenTest, FormatConversionRoundTrip) {
               VK_FORMAT_R8G8B8A8_UNORM);
     EXPECT_EQ(fsr3::ffxSurfaceFormatToVkFormat(FFX_SURFACE_FORMAT_R16G16_FLOAT),
               VK_FORMAT_R16G16_SFLOAT);
+    EXPECT_EQ(fsr3::vkFormatToFfxSurfaceFormat(VK_FORMAT_R16G16_SINT),
+              FFX_SURFACE_FORMAT_R16G16_SINT);
+    EXPECT_EQ(fsr3::vkFormatToFfxSurfaceFormat(VK_FORMAT_R32_UINT),
+              FFX_SURFACE_FORMAT_R32_UINT);
+    EXPECT_EQ(fsr3::ffxSurfaceFormatToVkFormat(FFX_SURFACE_FORMAT_R16G16_SINT),
+              VK_FORMAT_R16G16_SINT);
+    EXPECT_EQ(fsr3::ffxSurfaceFormatToVkFormat(FFX_SURFACE_FORMAT_R32_UINT),
+              VK_FORMAT_R32_UINT);
 }
 
 TEST(OfficialFrameGenTest, FormatConversionUnknown) {

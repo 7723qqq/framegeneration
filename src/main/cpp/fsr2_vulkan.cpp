@@ -1010,30 +1010,6 @@ static VkResult CreateDescriptorPool(
     return result;
 }
 
-static VkResult AllocateDescriptorSet(
-    VkDevice device,
-    VkDescriptorPool pool,
-    VkDescriptorSetLayout layout,
-    VkDescriptorSet* outSet
-) {
-    if (!device || pool == VK_NULL_HANDLE || layout == VK_NULL_HANDLE || !outSet) {
-        return VK_ERROR_INITIALIZATION_FAILED;
-    }
-    
-    VkDescriptorSetAllocateInfo allocInfo = {};
-    allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocInfo.descriptorPool = pool;
-    allocInfo.descriptorSetCount = 1;
-    allocInfo.pSetLayouts = &layout;
-    
-    VkResult result = vkAllocateDescriptorSets(device, &allocInfo, outSet);
-    if (result != VK_SUCCESS) {
-        FSR2_VK_LOG_ERROR("AllocateDescriptorSet: vkAllocateDescriptorSets failed: %d", result);
-    }
-    
-    return result;
-}
-
 static VkResult CreatePipelineLayout(
     VkDevice device,
     uint32_t setLayoutCount,
@@ -1059,24 +1035,6 @@ static VkResult CreatePipelineLayout(
     }
     
     return result;
-}
-
-static uint32_t FindMemoryType(
-    VkPhysicalDevice physicalDevice,
-    uint32_t typeFilter,
-    VkMemoryPropertyFlags properties
-) {
-    VkPhysicalDeviceMemoryProperties memProperties;
-    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
-    
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-        if ((typeFilter & (1 << i)) &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-    
-    return UINT32_MAX;
 }
 
 static VkResult CreateFSR2Pipeline(

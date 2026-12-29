@@ -7,6 +7,8 @@
 #include <atomic>
 #include <stdio.h>
 
+#include "fsr4_log.h"
+
 #ifdef FSR4_VULKAN_BACKEND
 #include <vulkan/vulkan.h>
 #endif
@@ -18,15 +20,6 @@ namespace vulkan {
     struct FSR4VulkanAdapter;  // Forward decl - actual definition uses struct (see fsr4_vulkan_adapter.h)
     struct VulkanBackendImpl;
 }
-
-#define FSR4_LOG_ERROR(fmt, ...) printf("[FSR4 ERROR] " fmt "\n", ##__VA_ARGS__)
-#define FSR4_LOG_INFO(fmt, ...) printf("[FSR4 INFO] " fmt "\n", ##__VA_ARGS__)
-#define FSR4_LOG_WARN(fmt, ...) printf("[FSR4 WARN] " fmt "\n", ##__VA_ARGS__)
-#ifdef FSR4_DEBUG
-#define FSR4_LOG_DEBUG(fmt, ...) printf("[FSR4 DEBUG] " fmt "\n", ##__VA_ARGS__)
-#else
-#define FSR4_LOG_DEBUG(fmt, ...) do { } while(0)
-#endif
 
 #ifndef FFX_OK
 #define FFX_OK 0
@@ -126,6 +119,10 @@ struct DispatchParams {
     float cameraFar = 1000.0f;
     float cameraFovVertical = 1.0472f;
     float viewSpaceToMetersFactor = 1.0f;
+    float cameraPosition[3] = {0.0f, 0.0f, 0.0f};
+    float cameraUp[3] = {0.0f, 1.0f, 0.0f};
+    float cameraRight[3] = {1.0f, 0.0f, 0.0f};
+    float cameraForward[3] = {0.0f, 0.0f, -1.0f};
     
     Flags flags = Flags::None;
 
@@ -134,7 +131,11 @@ struct DispatchParams {
     VkImage vkColorImage = VK_NULL_HANDLE;
     VkImage vkDepthImage = VK_NULL_HANDLE;
     VkImage vkMotionVectorImage = VK_NULL_HANDLE;
+    VkImage vkExposureImage = VK_NULL_HANDLE;
+    VkImage vkReactiveMaskImage = VK_NULL_HANDLE;
+    VkImage vkTransparencyMaskImage = VK_NULL_HANDLE;
     VkImage vkOutputImage = VK_NULL_HANDLE;
+    uint32_t frameIndex = 0;
 #endif
 };
 
@@ -194,6 +195,10 @@ private:
     bool m_useVulkanBackend;
 #endif
 };
+
+// Integrated context used by the zero-copy pipeline. Independent ML contexts
+// remain separate and never alias this pointer.
+bool DispatchIntegratedVulkanContext(const DispatchParams& params);
 
 class FSR4Factory {
 public:

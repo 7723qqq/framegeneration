@@ -722,21 +722,6 @@ void VulkanResourceManager::CleanupUnusedResources() {
     }
 }
 
-static VkFormat GLFormatToVulkan(uint32_t glFormat) {
-    switch (glFormat) {
-        case GL_RGBA8: 
-            return VK_FORMAT_R8G8B8A8_UNORM;
-        case GL_RGBA16F: 
-            return VK_FORMAT_R16G16B16A16_SFLOAT;
-        case GL_RGBA32F: 
-            return VK_FORMAT_R32G32B32A32_SFLOAT;
-        case GL_RG16F:
-            return VK_FORMAT_R16G16_SFLOAT;
-        default:
-            return VK_FORMAT_R8G8B8A8_UNORM;
-    }
-}
-
 static uint32_t VulkanFormatToGL(VkFormat vkFormat) {
     switch (vkFormat) {
         case VK_FORMAT_R8G8B8A8_UNORM:

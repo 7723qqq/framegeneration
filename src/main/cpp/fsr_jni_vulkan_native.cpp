@@ -66,6 +66,12 @@ JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCreateVul
         return 0;
     }
 
+    if (outMemoryTypeIndex == nullptr ||
+        !fsr3::jni::HasRequiredArrayLength(env->GetArrayLength(outMemoryTypeIndex), 1)) {
+        LOGE("[nativeCreateVulkanImage] outMemoryTypeIndex must contain at least one element");
+        return 0;
+    }
+
     VkImageCreateInfo imageInfo = {};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -109,9 +115,12 @@ JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCreateVul
         return 0;
     }
 
-    if (outMemoryTypeIndex != nullptr) {
-        jint memType = static_cast<jint>(memoryTypeIndex);
-        env->SetIntArrayRegion(outMemoryTypeIndex, 0, 1, &memType);
+    jint memType = static_cast<jint>(memoryTypeIndex);
+    env->SetIntArrayRegion(outMemoryTypeIndex, 0, 1, &memType);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), image, nullptr);
+        return 0;
     }
 
     jlong handle = reinterpret_cast<jlong>(image);

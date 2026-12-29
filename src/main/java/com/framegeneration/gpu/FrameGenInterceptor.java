@@ -220,9 +220,13 @@ public class FrameGenInterceptor {
             return false;
         }
 
+        var snapshot = com.framegeneration.fsr3.FSR3CameraJitter.getCurrentFrameSnapshot();
+        float verticalFov = snapshot != null && snapshot.camera().valid()
+            ? snapshot.camera().verticalFovRadians() : 0.0f;
         boolean result = FSR3Native.dispatchFSR3ZeroCopy(
-            colorTexture, depthTexture, motionVectors, outputTexture,
-            jitterX, jitterY, 0.3f, deltaTime, resetHistory != 0);
+            colorTexture, depthTexture, motionVectors, 0L, 0L, outputTexture, 0, 0,
+            jitterX, jitterY, 0.3f, deltaTime, resetHistory != 0,
+            nearPlane, farPlane, verticalFov);
 
         return result;
     }

@@ -447,52 +447,6 @@ static uint32_t FindMemoryType(VkPhysicalDevice physicalDevice, uint32_t typeFil
     return 0xFFFFFFFF;
 }
 
-static VkFormat GLFormatToVk(int glFormat, int glType) {
-    if (glFormat == GL_RGBA8 || glFormat == GL_RGBA) {
-        if (glType == GL_UNSIGNED_BYTE) return VK_FORMAT_R8G8B8A8_UNORM;
-    }
-    if (glFormat == GL_RGBA16F) {
-        return VK_FORMAT_R16G16B16A16_SFLOAT;
-    }
-    if (glFormat == GL_RGBA32F) {
-        return VK_FORMAT_R32G32B32A32_SFLOAT;
-    }
-    if (glFormat == GL_RGB10_A2) {
-        return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-    }
-    if (glFormat == GL_R11F_G11F_B10F) {
-        return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    }
-    if (glFormat == GL_DEPTH_COMPONENT) {
-        return VK_FORMAT_D32_SFLOAT;
-    }
-    if (glFormat == GL_DEPTH24_STENCIL8) {
-        return VK_FORMAT_D24_UNORM_S8_UINT;
-    }
-    return VK_FORMAT_R8G8B8A8_UNORM;
-}
-
-static GLenum VkFormatToGLBaseFormat(VkFormat vkFormat) {
-    switch (vkFormat) {
-        case VK_FORMAT_R8G8B8A8_UNORM:
-        case VK_FORMAT_R8G8B8A8_SRGB:
-            return GL_RGBA;
-        case VK_FORMAT_B8G8R8A8_UNORM:
-        case VK_FORMAT_B8G8R8A8_SRGB:
-            return GL_BGRA;
-        case VK_FORMAT_R16G16B16A16_SFLOAT:
-            return GL_RGBA;
-        case VK_FORMAT_R32G32B32A32_SFLOAT:
-            return GL_RGBA;
-        case VK_FORMAT_D32_SFLOAT:
-            return GL_DEPTH_COMPONENT;
-        case VK_FORMAT_D24_UNORM_S8_UINT:
-            return GL_DEPTH_STENCIL;
-        default:
-            return GL_RGBA;
-    }
-}
-
 static GLuint CreateGLTextureFromVulkanImage(int width, int height, GLenum internalFormat, GLenum glFormat, GLenum glType, VkDeviceMemory vkMemory, VkImage vkImage) {
     GLuint glTexture = 0;
     glGenTextures(1, &glTexture);
@@ -504,8 +458,9 @@ static GLuint CreateGLTextureFromVulkanImage(int width, int height, GLenum inter
 
     PFNGLTEXSTORAGEMEM2DEXTPROC glTexStorageMem2DEXT = (PFNGLTEXSTORAGEMEM2DEXTPROC)wglGetProcAddress("glTexStorageMem2DEXT");
     if (glTexStorageMem2DEXT) {
-        GLuint64 vkMemoryHandle = (GLuint64)vkMemory;
-        glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, internalFormat, width, height, vkMemoryHandle, 0);
+        GLuint64 vkMemoryHandle = reinterpret_cast<GLuint64>(vkMemory);
+        glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, internalFormat, width, height,
+                             static_cast<GLuint>(vkMemoryHandle), 0);
     } else {
         glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, glFormat, glType, nullptr);
     }

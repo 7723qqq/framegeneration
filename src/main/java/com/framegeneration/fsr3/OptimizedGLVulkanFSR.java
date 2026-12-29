@@ -3,6 +3,7 @@ package com.framegeneration.fsr3;
 import com.framegeneration.config.FSR3Config;
 import com.framegeneration.fsr3.fallback.FSR3FallbackManager;
 import com.framegeneration.fsr3.degradation.DegradationManager;
+import com.framegeneration.fsr3.fsr4.FSR4Manager;
 import com.framegeneration.mixin.RenderTargetAccessor;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.Window;
@@ -174,11 +175,11 @@ public class OptimizedGLVulkanFSR {
 
         if (zeroCopyEnabled && config.isNativeLibraryAvailable()) {
             FSR3Logger.info("[OK] Using zero-copy mode (Vulkan shared + semaphore)");
-            FSR3FallbackManager.reset();
+            FSR3FallbackManager.reset(getInitialFallbackLevel(FSR3Config.getFSRVersion()));
             initializeZeroCopyResources();
-        } else if (FSR3FallbackManager.supportsFSR2()) {
-            FSR3Logger.info("[WARN] Using standard mode (OpenGL shader)");
-            FSR3FallbackManager.fallbackToFSR2("Zero-copy not supported, degrading to OpenGL FSR2");
+        } else if (FSR3FallbackManager.supportsFSR1()) {
+            FSR3Logger.info("[WARN] Using standard mode (OpenGL FSR1 EASU + RCAS)");
+            FSR3FallbackManager.fallbackToFSR1("Zero-copy not supported, degrading to OpenGL FSR1 EASU + RCAS");
             initializeStandardResources();
         } else {
             FSR3Logger.warn("[ERROR] FSR feature disabled: {}", FSR3FallbackManager.getFallbackReason());
@@ -241,6 +242,7 @@ public class OptimizedGLVulkanFSR {
     // Resource initialization
     // =========================================================================
     private void initializeZeroCopyResources() {
+        FSR3CameraJitter.requestHistoryReset();
         int displayWidth = config.getDisplayWidth();
         int displayHeight = config.getDisplayHeight();
         float renderScale = config.getRenderScale();
@@ -295,13 +297,31 @@ public class OptimizedGLVulkanFSR {
                     | OptimizedFSRConfig.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                     | OptimizedFSRConfig.VK_IMAGE_USAGE_TRANSFER_DST_BIT));
 
+            int maskUsage = OptimizedFSRConfig.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                | OptimizedFSRConfig.VK_IMAGE_USAGE_SAMPLED_BIT
+                | OptimizedFSRConfig.VK_IMAGE_USAGE_STORAGE_BIT
+                | OptimizedFSRConfig.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                | OptimizedFSRConfig.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            config.setVkSharedReactiveImage(FSR3Native.createVulkanSharedImage(
+                lowResWidth, lowResHeight, OptimizedFSRConfig.VK_FORMAT_R8_UNORM, maskUsage));
+            config.setVkSharedTransparencyImage(FSR3Native.createVulkanSharedImage(
+                lowResWidth, lowResHeight, OptimizedFSRConfig.VK_FORMAT_R8_UNORM, maskUsage));
+            if (config.getVkSharedReactiveImage() == 0 || config.getVkSharedTransparencyImage() == 0) {
+                throw new RuntimeException("Failed to create shared reactive/transparency mask images");
+            }
+
             importVulkanResourcesToOpenGL();
+
+            // FSR4 references the shared images and timeline, so its context is
+            // created only after the complete zero-copy set is ready.
+            initializeFSR4IfConfigured(lowResWidth, lowResHeight, displayWidth, displayHeight);
 
             if (config.isFrameGenerationEnabled()) {
                 initializeOfficialFrameGeneration(lowResWidth, lowResHeight, displayWidth, displayHeight);
             }
 
-            FSR3Logger.info("=== [OK] Zero-Copy FSR3 Ready: {}x{} -> {}x{} ===",
+            FSR3Logger.info("=== [OK] Zero-Copy {} Ready: {}x{} -> {}x{} ===",
+                FSR3FallbackManager.getCurrentLevel().getName(),
                 lowResWidth, lowResHeight, displayWidth, displayHeight);
         } catch (Exception e) {
             FSR3Logger.error("Zero-copy init failed: {}", e.getMessage());
@@ -343,6 +363,18 @@ public class OptimizedGLVulkanFSR {
                 FSR3Logger.warn("Shared motion image GL import failed, motion vectors disabled this session");
             }
         }
+
+        int glReactive = config.getInterop().importVulkanImage(
+            config.getVkSharedReactiveImage(), lw, lh, GL30.GL_R8);
+        int glTransparency = config.getInterop().importVulkanImage(
+            config.getVkSharedTransparencyImage(), lw, lh, GL30.GL_R8);
+        config.setGlReactiveTexture(glReactive);
+        config.setGlTransparencyTexture(glTransparency);
+        if (glReactive == 0 || glTransparency == 0) {
+            throw new RuntimeException("Failed to import shared reactive/transparency masks to GL");
+        }
+        com.framegeneration.fsr3.reactive.FSR3ReactiveMask.getInstance().initialize(lw, lh);
+        com.framegeneration.fsr3.reactive.FSR3ReactiveMaskRenderer.getInstance().initialize(lw, lh);
 
         config.getLowResBuffer().initializeWithTexture(glInput, lw, lh);
         config.getDepthBuffer().initializeWithDepthTexture(glDepth, lw, lh);
@@ -388,6 +420,29 @@ public class OptimizedGLVulkanFSR {
         }
     }
 
+    private void initializeFSR4IfConfigured(int renderWidth, int renderHeight,
+            int displayWidth, int displayHeight) {
+        int version = FSR3Config.getFSRVersion();
+        if (version != 4 && version != 9) {
+            return;
+        }
+
+        FSR4Manager manager = FSR4Manager.getInstance();
+        if (manager.initialize(version, renderWidth, renderHeight, displayWidth, displayHeight)) {
+            FSR3Logger.info("FSR4 main chain active: version={}, mode={}",
+                manager.getRequestedVersion(), manager.getCurrentMode().getName());
+            return;
+        }
+
+        String reason = manager.getFallbackReason();
+        if (!FSR3FallbackManager.fallback(
+                FSR3FallbackManager.FallbackLevel.FSR3, reason,
+                FSR3FallbackManager.ErrorType.FSR_CONTEXT_ERROR)) {
+            throw new IllegalStateException(reason + "; automatic fallback to FSR3 was rejected");
+        }
+        FSR3Logger.warn("FSR4 initialization degraded to FSR3: {}", reason);
+    }
+
     private void initializeStandardResources() {
         int dw = config.getDisplayWidth(), dh = config.getDisplayHeight();
         float rs = config.getRenderScale();
@@ -414,6 +469,12 @@ public class OptimizedGLVulkanFSR {
             return 1;
         }
         return Math.max(1, (int) (displayDimension * renderScale));
+    }
+
+    public static FSR3FallbackManager.FallbackLevel getInitialFallbackLevel(int configuredVersion) {
+        return configuredVersion == 4 || configuredVersion == 9
+            ? FSR3FallbackManager.FallbackLevel.FSR4
+            : FSR3FallbackManager.FallbackLevel.FSR3;
     }
 
     /**
@@ -482,7 +543,8 @@ public class OptimizedGLVulkanFSR {
             this::validatePreconditions,
             () -> getMainRenderTarget(cachedMc),
             this::handleRenderException,
-            () -> framePacing.processCompletedFrames(config, this::blitToScreen));
+            () -> framePacing.processCompletedFrames(config, this::blitToScreen),
+            this::restoreOriginalRenderTarget);
     }
 
     public void endFrame() {
@@ -492,42 +554,122 @@ public class OptimizedGLVulkanFSR {
             this::performZeroCopyFSR,
             this::performStandardFSR,
             this::performZeroCopyFSRAsyncForFrame,
-            this::blitToScreen,
-            () -> { if (cachedMc != null) { RenderTarget t = getMainRenderTarget(cachedMc); if (t != null) t.bindWrite(false); } });
+            this::blitToScreen);
+    }
+
+    public void abortFrame() {
+        renderLoop.abortFrame();
+    }
+
+    private void restoreOriginalRenderTarget() {
+        if (cachedMc != null) {
+            RenderTarget target = getMainRenderTarget(cachedMc);
+            if (target != null) {
+                target.bindWrite(false);
+            }
+        }
     }
 
     // =========================================================================
     // FSR dispatch — zero-copy path
     //
-    // Native contract of dispatchFSR3ZeroCopy(colorTex, depthTex, motionTex,
-    // outputTex, ...): colorTex/outputTex are GL texture ids (used for the
-    // internal timeline semaphore signal/wait), depthTex/motionTex are raw
-    // VkImages consumed directly by the FSR3 dispatch. All cross-queue sync
-    // is handled inside the native pipeline; Java owns no semaphores.
+    // colorTex/outputTex and the two mask GL ids participate in the internal
+    // timeline signal/wait. depth/motion/mask VkImages are consumed directly
+    // by FSR3. Camera planes and vertical FOV radians come from the same frame
+    // snapshot as jitter and reset; Java owns no semaphores.
     // Must run on the render thread (issues GL semaphore commands).
     // =========================================================================
-    private void performZeroCopyFSR() {
-        if (!RenderSystem.isOnRenderThread()) return;
+    private boolean performZeroCopyFSR() {
+        if (!RenderSystem.isOnRenderThread()) return false;
         try {
-            int glInput = config.getGlInputTexture();
-            int glOutput = config.getGlOutputTexture();
-            if (glInput == 0 || glOutput == 0) {
-                FSR3Logger.error("Zero-copy FSR skipped: adopted shared textures missing");
-                return;
+            FSR3CameraJitter.FrameSnapshot snapshot = FSR3CameraJitter.getCurrentFrameSnapshot();
+            if (snapshot == null || !snapshot.isValidFor(renderLoop.getCurrentFrameId())) {
+                FSR3Logger.error("Zero-copy FSR skipped: current camera snapshot is incomplete");
+                return false;
             }
-            long vkDepth = config.getVkSharedDepthImage();
-            long vkMotion = config.getVkSharedMotionImage();
-            float deltaTime = framePacing.getLastFrameTime() / 1_000_000.0f;
-            boolean reset = config.getCurrentFrameId() % 60 == 0;
+            if (!prepareMasksForDispatch()) {
+                return false;
+            }
 
-            boolean ok = FSR3Native.dispatchFSR3ZeroCopy(glInput, vkDepth, vkMotion, glOutput,
-                config.getJitterX(), config.getJitterY(), config.getSharpness(), deltaTime, reset);
+            boolean ok = dispatchZeroCopyUpscale(snapshot, framePacing.getLastFrameDeltaMs());
             if (!ok) {
-                FSR3Logger.warn("Zero-copy FSR dispatch reported failure");
+                FSR3Logger.error("Zero-copy FSR dispatch reported failure");
             }
+            return ok;
         } catch (Exception e) {
             FSR3Logger.error("Zero-copy FSR error: {}", e.getMessage());
+            return false;
         }
+    }
+
+    private boolean dispatchZeroCopyUpscale(
+            FSR3CameraJitter.FrameSnapshot snapshot, float deltaTimeMs) {
+        if (FSR3FallbackManager.supportsFSR4()) {
+            int renderWidth = config.getLowResBuffer().getWidth();
+            int renderHeight = config.getLowResBuffer().getHeight();
+            FSR4Manager.TextureSet textures = new FSR4Manager.TextureSet(
+                config.getGlInputTexture(), config.getVkSharedDepthImage(), config.getVkSharedMotionImage(),
+                0, config.getVkSharedReactiveImage(), config.getVkSharedTransparencyImage(),
+                config.getGlOutputTexture(), config.getGlReactiveTexture(), config.getGlTransparencyTexture(),
+                renderWidth, renderHeight, config.getDisplayWidth(), config.getDisplayHeight());
+            FSR4Manager.FrameDescription description = FSR4Manager.FrameDescription.fromSnapshot(
+                textures, snapshot, renderWidth, renderHeight, deltaTimeMs, 1.0f,
+                config.getSharpness(), true, true);
+            return FSR4Manager.getInstance().dispatchUpscale(description);
+        }
+
+        return FSR3Native.dispatchFSR3ZeroCopy(
+            config.getGlInputTexture(), config.getVkSharedDepthImage(), config.getVkSharedMotionImage(),
+            config.getVkSharedReactiveImage(), config.getVkSharedTransparencyImage(),
+            config.getGlOutputTexture(), config.getGlReactiveTexture(), config.getGlTransparencyTexture(),
+            snapshot.jitterX(), snapshot.jitterY(), config.getSharpness(), deltaTimeMs, snapshot.reset(),
+            snapshot.camera().nearPlane(), snapshot.camera().farPlane(),
+            snapshot.camera().verticalFovRadians());
+    }
+
+    private boolean prepareMasksForDispatch() {
+        var renderer = com.framegeneration.fsr3.reactive.FSR3ReactiveMaskRenderer.getInstance();
+        var reactive = com.framegeneration.fsr3.reactive.FSR3ReactiveMask.getInstance();
+        if (!renderer.isInitialized() || !reactive.isInitialized()) {
+            FSR3Logger.error("FSR mask dispatch inputs are not initialized");
+            return false;
+        }
+
+        renderer.generateMaskFromTextures(
+            config.getGlInputTexture(), config.getGlDepthTexture(), config.getGlMotionTexture());
+        int reactiveSource = reactive.getReactiveMaskTexture();
+        int transparencySource = renderer.getReactiveMaskTexture();
+        int width = config.getLowResBuffer().getWidth();
+        int height = config.getLowResBuffer().getHeight();
+        if (!copyMaskToSharedTexture(reactiveSource, config.getGlReactiveTexture(), width, height, "reactive")
+                || !copyMaskToSharedTexture(transparencySource, config.getGlTransparencyTexture(), width, height,
+                    "transparencyAndComposition")) {
+            return false;
+        }
+
+        org.lwjgl.opengl.GL42.glMemoryBarrier(
+            org.lwjgl.opengl.GL42.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+                | org.lwjgl.opengl.GL42.GL_TEXTURE_FETCH_BARRIER_BIT
+                | org.lwjgl.opengl.GL42.GL_TEXTURE_UPDATE_BARRIER_BIT);
+        return true;
+    }
+
+    private static boolean copyMaskToSharedTexture(
+            int source, int destination, int width, int height, String name) {
+        if (source <= 0 || destination <= 0) {
+            FSR3Logger.error("{} mask source/destination is invalid: {} -> {}", name, source, destination);
+            return false;
+        }
+        org.lwjgl.opengl.GL43.glCopyImageSubData(
+            source, GL11.GL_TEXTURE_2D, 0, 0, 0, 0,
+            destination, GL11.GL_TEXTURE_2D, 0, 0, 0, 0,
+            width, height, 1);
+        int error = GL11.glGetError();
+        if (error != GL11.GL_NO_ERROR) {
+            FSR3Logger.error("{} mask copy failed with GL error 0x{}", name, Integer.toHexString(error));
+            return false;
+        }
+        return true;
     }
 
     // =========================================================================
@@ -535,33 +677,29 @@ public class OptimizedGLVulkanFSR {
     // pipeline is internally pipelined and must run on the render thread, so
     // offloading it to a worker thread would break GL context affinity).
     // =========================================================================
-    private void performZeroCopyFSRAsyncForFrame(OptimizedFSRConfig.PendingFrame frame) {
+    private boolean performZeroCopyFSRAsyncForFrame(OptimizedFSRConfig.PendingFrame frame) {
         try {
-            int glInput = config.getGlInputTexture();
-            int glOutput = config.getGlOutputTexture();
-            if (glInput == 0 || glOutput == 0) {
-                FSR3Logger.error("Frame {} zero-copy FSR skipped: adopted shared textures missing", frame.frameId);
-                frame.completed.set(true);
-                return;
+            FSR3CameraJitter.FrameSnapshot snapshot = FSR3CameraJitter.getCurrentFrameSnapshot();
+            if (snapshot == null || !snapshot.isValidFor((int) frame.frameId) || !prepareMasksForDispatch()) {
+                frame.completed.set(false);
+                return false;
             }
-            long vkDepth = config.getVkSharedDepthImage();
-            long vkMotion = config.getVkSharedMotionImage();
-            boolean reset = frame.frameId % 60 == 0;
 
-            FSR3Native.dispatchFSR3ZeroCopy(glInput, vkDepth, vkMotion, glOutput,
-                frame.jitterX, frame.jitterY, frame.sharpness, frame.deltaTime, reset);
-            frame.completed.set(true);
+            boolean ok = dispatchZeroCopyUpscale(snapshot, frame.deltaTime);
+            frame.completed.set(ok);
+            return ok;
         } catch (Exception e) {
             FSR3Logger.error("Frame {} async FSR error: {}", frame.frameId, e.getMessage());
-            frame.completed.set(true);
+            frame.completed.set(false);
+            return false;
         }
     }
 
     // =========================================================================
     // FSR dispatch — standard (OpenGL shader) path
     // =========================================================================
-    private void performStandardFSR() {
-        if (!config.isInitialized() || !RenderSystem.isOnRenderThread()) return;
+    private boolean performStandardFSR() {
+        if (!config.isInitialized() || !RenderSystem.isOnRenderThread()) return false;
         int[] savedVp = new int[4];
         boolean savedDepth = false, savedBlend = false, savedCull = false;
         try {
@@ -571,14 +709,14 @@ public class OptimizedGLVulkanFSR {
             savedCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
 
             RenderTarget mainTarget = getMainRenderTarget(cachedMc);
-            if (mainTarget == null) return;
+            if (mainTarget == null) return false;
             int mfbo = getFrameBufferId(mainTarget), mw = getRenderTargetWidth(mainTarget), mh = getRenderTargetHeight(mainTarget);
-            if (mfbo <= 0 || mw <= 1 || mh <= 1) return;
+            if (mfbo <= 0 || mw <= 1 || mh <= 1) return false;
 
             int lw = config.getLowResBuffer().getWidth(), lh = config.getLowResBuffer().getHeight();
-            if (lw <= 0 || lh <= 0 || !config.getLowResBuffer().isInitialized()) return;
+            if (lw <= 0 || lh <= 0 || !config.getLowResBuffer().isInitialized()) return false;
             int lfbo = config.getLowResBuffer().getFrameBufferId();
-            if (lfbo <= 0) return;
+            if (lfbo <= 0) return false;
 
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, mfbo);
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, lfbo);
@@ -597,7 +735,7 @@ public class OptimizedGLVulkanFSR {
             shaderMgr.setUniform("u_InputColor", 0);
             shaderMgr.setUniform("u_InputSize", (float)lw, (float)lh);
             shaderMgr.setUniform("u_OutputSize", (float)ow, (float)oh);
-            drawFullscreenQuad();
+            if (!drawFullscreenQuad()) return false;
             config.getOutputBuffer().unbindWrite();
 
             config.getHistoryBuffer().bindWrite(true);
@@ -608,7 +746,7 @@ public class OptimizedGLVulkanFSR {
             shaderMgr.setUniform("u_OutputSize", (float)ow, (float)oh);
             shaderMgr.setUniform("u_Sharpness", config.getSharpness() * 2.0f);
             config.getOutputBuffer().bindTexture(0);
-            drawFullscreenQuad();
+            if (!drawFullscreenQuad()) return false;
             config.getHistoryBuffer().unbindWrite();
 
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, config.getHistoryBuffer().getFrameBufferId());
@@ -616,8 +754,10 @@ public class OptimizedGLVulkanFSR {
             GL30.glBlitFramebuffer(0, 0, ow, oh, 0, 0, ow, oh, GL30.GL_COLOR_BUFFER_BIT, GL30.GL_NEAREST);
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+            return true;
         } catch (Exception e) {
             FSR3Logger.error("performStandardFSR error: {}", e.getMessage());
+            return false;
         } finally {
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
@@ -632,13 +772,14 @@ public class OptimizedGLVulkanFSR {
     // =========================================================================
     // Blit to screen
     // =========================================================================
-    private void blitToScreen() {
-        if (cachedMc == null) return;
+    private boolean blitToScreen() {
+        if (cachedMc == null) return false;
         RenderTarget mainTarget = getMainRenderTarget(cachedMc);
-        if (mainTarget == null) return;
+        if (mainTarget == null) return false;
         int tfbo = getFrameBufferId(mainTarget), tw = getRenderTargetWidth(mainTarget), th = getRenderTargetHeight(mainTarget);
         int ofbo = config.getOutputBuffer().getFrameBufferId(), ow = config.getOutputBuffer().getWidth(), oh = config.getOutputBuffer().getHeight();
-        if (ofbo <= 0) return;
+        if (ofbo <= 0 || ow <= 0 || oh <= 0) return false;
+        boolean success = false;
         try {
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, ofbo);
             if (tfbo > 0) {
@@ -648,17 +789,20 @@ public class OptimizedGLVulkanFSR {
                 mainTarget.bindWrite(false);
                 GL30.glBlitFramebuffer(0, 0, ow, oh, 0, 0, tw <= 1 ? ow : tw, th <= 1 ? oh : th, GL30.GL_COLOR_BUFFER_BIT, GL30.GL_LINEAR);
             }
-            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
-            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
+            success = true;
         } catch (Exception e) {
             FSR3Logger.error("blitToScreen error: {}", e.getMessage(), e);
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, 0);
         }
+        return success;
     }
 
     // =========================================================================
     // Fullscreen quad
     // =========================================================================
-    private void drawFullscreenQuad() {
+    private boolean drawFullscreenQuad() {
         try {
             if (quadVAO == 0) {
                 float[] verts = {-1f,-1f,0f,0f, 1f,-1f,1f,0f, 1f,1f,1f,1f, -1f,1f,0f,1f};
@@ -676,7 +820,11 @@ public class OptimizedGLVulkanFSR {
             }
             GL11.glDisable(GL11.GL_DEPTH_TEST); GL11.glDisable(GL11.GL_CULL_FACE);
             GL30.glBindVertexArray(quadVAO); GL30.glDrawArrays(GL30.GL_TRIANGLE_FAN, 0, 4); GL30.glBindVertexArray(0);
-        } catch (Exception e) { FSR3Logger.error("drawFullscreenQuad error: {}", e.getMessage(), e); }
+            return true;
+        } catch (Exception e) {
+            FSR3Logger.error("drawFullscreenQuad error: {}", e.getMessage(), e);
+            return false;
+        }
     }
 
     // =========================================================================
@@ -759,53 +907,144 @@ public class OptimizedGLVulkanFSR {
     public int getOutputTexture() { return config.getOutputBuffer() != null ? config.getOutputBuffer().getColorTextureId() : 0; }
     public float getAvgFrameTimeMs() { return framePacing.getAvgFrameTimeMs(); }
     public int getFramesProcessed() { return framePacing.getFramesProcessed(); }
+    public int getCurrentFrameId() { return renderLoop.getCurrentFrameId(); }
 
     // =========================================================================
     // Cleanup
     // =========================================================================
     public void cleanup() {
-        FSR3Logger.info("Starting OptimizedGLVulkanFSR cleanup...");
-        framePacing.clearPendingFrames();
-        renderLoop.cleanup();
-        com.framegeneration.fsr3.official.FSR3OfficialFrameGen.getInstance().cleanup();
-        if (config.isZeroCopyEnabled()) {
-            try { FSR3Native.BackendFacade.waitForGPUIdle(); } catch (Throwable ignored) {}
-            cleanupZeroCopyResources();
+        if (!RenderSystem.isOnRenderThread()) {
+            throw new IllegalStateException("OptimizedGLVulkanFSR cleanup requires the render thread");
         }
-        if (quadVAO != 0) { GL30.glDeleteVertexArrays(quadVAO); quadVAO = 0; }
-        if (quadVBO != 0) { GL30.glDeleteBuffers(quadVBO); quadVBO = 0; }
-        if (config.getLowResBuffer() != null) config.getLowResBuffer().cleanup();
-        if (config.getDepthBuffer() != null) config.getDepthBuffer().cleanup();
-        if (config.getOutputBuffer() != null) config.getOutputBuffer().cleanup();
-        if (config.getHistoryBuffer() != null) config.getHistoryBuffer().cleanup();
-        config.setInitialized(false);
-        config.setZeroCopyEnabled(false);
-        FSR3Logger.info("OptimizedGLVulkanFSR cleanup completed");
+        FSR3Logger.info("Starting OptimizedGLVulkanFSR cleanup...");
+        Throwable failure = null;
+        try {
+            failure = runCleanupStep("pending frames", framePacing::clearPendingFrames, failure);
+            failure = runCleanupStep("render loop", renderLoop::cleanup, failure);
+            failure = runCleanupStep("official frame generation",
+                () -> com.framegeneration.fsr3.official.FSR3OfficialFrameGen.getInstance().cleanup(), failure);
+            if (config.isZeroCopyEnabled()) {
+                failure = runCleanupStep("GPU idle wait", FSR3Native.BackendFacade::waitForGPUIdle, failure);
+                failure = runCleanupStep("zero-copy resources", this::cleanupZeroCopyResources, failure);
+            }
+            failure = runCleanupStep("quad VAO", () -> {
+                int handle = quadVAO;
+                quadVAO = 0;
+                if (handle != 0) GL30.glDeleteVertexArrays(handle);
+            }, failure);
+            failure = runCleanupStep("quad VBO", () -> {
+                int handle = quadVBO;
+                quadVBO = 0;
+                if (handle != 0) GL30.glDeleteBuffers(handle);
+            }, failure);
+            failure = runCleanupStep("low-res buffer", () -> config.getLowResBuffer().cleanup(), failure);
+            failure = runCleanupStep("depth buffer", () -> config.getDepthBuffer().cleanup(), failure);
+            failure = runCleanupStep("output buffer", () -> config.getOutputBuffer().cleanup(), failure);
+            failure = runCleanupStep("history buffer", () -> config.getHistoryBuffer().cleanup(), failure);
+            failure = runCleanupStep("reactive mask generator",
+                () -> com.framegeneration.fsr3.reactive.FSR3ReactiveMask.getInstance().cleanup(), failure);
+            failure = runCleanupStep("transparency mask renderer",
+                () -> com.framegeneration.fsr3.reactive.FSR3ReactiveMaskRenderer.getInstance().cleanup(), failure);
+            failure = runCleanupStep("camera frame state", () -> {
+                config.getCameraJitter().shutdown();
+                framePacing.reset();
+            }, failure);
+        } finally {
+            config.setInitialized(false);
+            config.setZeroCopyEnabled(false);
+        }
+        if (failure == null) {
+            FSR3Logger.info("OptimizedGLVulkanFSR cleanup completed");
+        } else {
+            throw new RuntimeException("OptimizedGLVulkanFSR cleanup failed", failure);
+        }
+    }
+
+    private static Throwable runCleanupStep(String name, Runnable cleanup, Throwable failure) {
+        try {
+            cleanup.run();
+        } catch (Throwable t) {
+            FSR3Logger.error("Cleanup step '{}' failed: {}", name, t.getMessage(), t);
+            if (failure == null) {
+                return t;
+            }
+            failure.addSuppressed(t);
+        }
+        return failure;
     }
 
     private void cleanupZeroCopyResources() {
-        // Full native teardown first: destroys the adopted input/output shared
-        // set (GL textures + memory objects, Vk images/views/memory, timeline
-        // semaphore pair, FSR3 context). Must run on the render thread.
-        if (config.isFsr3ZeroCopyInitialized()) { FSR3Native.cleanupFSR3ZeroCopy(); config.setFsr3ZeroCopyInitialized(false); }
-        config.setGlInputTexture(0);
-        config.setGlOutputTexture(0);
-        config.setVkSharedInputImage(0);
-        config.setVkSharedOutputImage(0);
-        config.setVkRenderCompleteSemaphore(0);
-        config.setVkFSRCompleteSemaphore(0);
-        config.setGlRenderCompleteSemaphore(0);
-        config.setGlFSRCompleteSemaphore(0);
+        // Official FI references the shared output and timeline. Drain and
+        // destroy it before tearing down the zero-copy resource set.
+        Throwable failure = null;
+        failure = runCleanupStep("zero-copy frame generation",
+            () -> com.framegeneration.fsr3.official.FSR3OfficialFrameGen.getInstance().cleanup(), failure);
+        failure = runCleanupStep("FSR4 Vulkan context", () -> {
+            FSR4Manager manager = FSR4Manager.getInstance();
+            if (!manager.cleanup()) {
+                throw new IllegalStateException(manager.getFallbackReason());
+            }
+        }, failure);
+        if (FSR4Manager.getInstance().isInitialized()) {
+            throw new IllegalStateException("Zero-copy teardown blocked because FSR4 cleanup failed", failure);
+        }
+        try {
+            failure = runCleanupStep("native zero-copy teardown", FSR3Native::cleanupFSR3ZeroCopy, failure);
+        } finally {
+            config.setFsr3ZeroCopyInitialized(false);
+            config.setGlInputTexture(0);
+            config.setGlOutputTexture(0);
+            config.setVkSharedInputImage(0);
+            config.setVkSharedOutputImage(0);
+            config.setVkRenderCompleteSemaphore(0);
+            config.setVkFSRCompleteSemaphore(0);
+            config.setGlRenderCompleteSemaphore(0);
+            config.setGlFSRCompleteSemaphore(0);
+        }
         // Java-owned depth/motion: release the GL import bookkeeping (+ GL
         // objects) first, then destroy the Vulkan side from its registry.
-        if (config.getGlDepthTexture() != 0) { config.getInterop().releaseImportedTexture(config.getGlDepthTexture(), true); config.setGlDepthTexture(0); }
-        if (config.getGlMotionTexture() != 0) { config.getInterop().releaseImportedTexture(config.getGlMotionTexture(), true); config.setGlMotionTexture(0); }
-        if (config.getVkSharedDepthImage() != 0) { FSR3Native.destroyVulkanSharedImage(config.getVkSharedDepthImage()); config.setVkSharedDepthImage(0); }
-        if (config.getVkSharedMotionImage() != 0) { FSR3Native.destroyVulkanSharedImage(config.getVkSharedMotionImage()); config.setVkSharedMotionImage(0); }
-        try {
-            com.framegeneration.fsr3.official.FSR3OfficialFrameGen.getInstance().cleanup();
-        } catch (Exception e) {
-            FSR3Logger.debug("Official frame generation cleanup: {}", e.getMessage());
+        failure = runCleanupStep("imported GL depth", () -> {
+            int handle = config.getGlDepthTexture();
+            config.setGlDepthTexture(0);
+            if (handle != 0) config.getInterop().releaseImportedTexture(handle, true);
+        }, failure);
+        failure = runCleanupStep("imported GL motion", () -> {
+            int handle = config.getGlMotionTexture();
+            config.setGlMotionTexture(0);
+            if (handle != 0) config.getInterop().releaseImportedTexture(handle, true);
+        }, failure);
+        failure = runCleanupStep("Vulkan depth", () -> {
+            long handle = config.getVkSharedDepthImage();
+            config.setVkSharedDepthImage(0);
+            if (handle != 0) FSR3Native.destroyVulkanSharedImage(handle);
+        }, failure);
+        failure = runCleanupStep("Vulkan motion", () -> {
+            long handle = config.getVkSharedMotionImage();
+            config.setVkSharedMotionImage(0);
+            if (handle != 0) FSR3Native.destroyVulkanSharedImage(handle);
+        }, failure);
+        failure = runCleanupStep("imported GL reactive mask", () -> {
+            int handle = config.getGlReactiveTexture();
+            config.setGlReactiveTexture(0);
+            if (handle != 0) config.getInterop().releaseImportedTexture(handle, true);
+        }, failure);
+        failure = runCleanupStep("imported GL transparency mask", () -> {
+            int handle = config.getGlTransparencyTexture();
+            config.setGlTransparencyTexture(0);
+            if (handle != 0) config.getInterop().releaseImportedTexture(handle, true);
+        }, failure);
+        failure = runCleanupStep("Vulkan reactive mask", () -> {
+            long handle = config.getVkSharedReactiveImage();
+            config.setVkSharedReactiveImage(0);
+            if (handle != 0) FSR3Native.destroyVulkanSharedImage(handle);
+        }, failure);
+        failure = runCleanupStep("Vulkan transparency mask", () -> {
+            long handle = config.getVkSharedTransparencyImage();
+            config.setVkSharedTransparencyImage(0);
+            if (handle != 0) FSR3Native.destroyVulkanSharedImage(handle);
+        }, failure);
+        if (failure != null) {
+            throw new RuntimeException("Zero-copy resource cleanup failed", failure);
         }
     }
 
@@ -827,7 +1066,32 @@ public class OptimizedGLVulkanFSR {
     public boolean degradeToStandardMode(String reason) { return degradationManager.degradeToStandardMode(reason); }
     public boolean degradeToMinimalMode(String reason) { return degradationManager.degradeToMinimalMode(reason); }
     public boolean disableFSR(String reason) { return degradationManager.disableFSR(reason); }
-    public void handleRenderException(Exception e, String context) { degradationManager.handleRenderException(e, context); }
+    public void handleRenderException(Exception e, String context) {
+        if (FSR3FallbackManager.supportsFSR4() && "endFrame-zeroCopy-dispatch".equals(context)
+                && degradeFSR4ToFSR3(e)) {
+            return;
+        }
+        degradationManager.handleRenderException(e, context);
+    }
+
+    private boolean degradeFSR4ToFSR3(Exception error) {
+        FSR4Manager manager = FSR4Manager.getInstance();
+        String reason = manager.getFallbackReason().isEmpty()
+            ? "FSR4 dispatch failed: " + error.getMessage()
+            : manager.getFallbackReason();
+        if (!manager.cleanup()) {
+            FSR3Logger.error("FSR4 fallback could not release its context: {}", manager.getFallbackReason());
+            return false;
+        }
+        if (!FSR3FallbackManager.fallback(
+                FSR3FallbackManager.FallbackLevel.FSR3, reason,
+                FSR3FallbackManager.ErrorType.FSR_DISPATCH_ERROR)) {
+            return false;
+        }
+        FSR3CameraJitter.requestHistoryReset();
+        FSR3Logger.warn("FSR4 dispatch degraded to FSR3 on the existing zero-copy resources: {}", reason);
+        return true;
+    }
 
     // =========================================================================
     // RenderTarget accessor helpers

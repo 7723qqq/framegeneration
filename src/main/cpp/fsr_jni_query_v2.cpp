@@ -16,12 +16,18 @@ extern std::atomic<float> g_currentJitterY;
 extern std::atomic<bool> g_cameraJitterInitialized;
 
 // executeFSR4AIUpscale is defined in fsr_jni_fsr4_ai_v2.cpp.
-// The full signature includes two extra boolean flags (edge enhancement,
-// color correction) that the nativeExecute wrapper does not expose.
-// C linkage to match the JNI definition.
 extern "C" jboolean Java_com_framegeneration_fsr3_FSR3Native_executeFSR4AIUpscale(
-    JNIEnv* env, jclass clazz, jlong colorTexture, jlong outputTexture,
+    JNIEnv* env, jclass clazz,
+    jlong colorTexture, jlong depthTexture, jlong motionTexture, jlong exposureTexture,
+    jlong reactiveTexture, jlong transparencyTexture, jlong outputTexture,
     jint srcWidth, jint srcHeight, jint dstWidth, jint dstHeight,
+    jfloat jitterX, jfloat jitterY, jfloat motionScaleX, jfloat motionScaleY,
+    jlong frameIndex, jfloat deltaTimeMs, jfloat exposureValue, jboolean reset,
+    jfloat cameraNear, jfloat cameraFar, jfloat cameraFovRadians,
+    jfloat cameraPosX, jfloat cameraPosY, jfloat cameraPosZ,
+    jfloat cameraUpX, jfloat cameraUpY, jfloat cameraUpZ,
+    jfloat cameraRightX, jfloat cameraRightY, jfloat cameraRightZ,
+    jfloat cameraForwardX, jfloat cameraForwardY, jfloat cameraForwardZ,
     jboolean enableEdgeEnhancement, jboolean enableColorCorrection);
 
 JNIEXPORT jfloatArray JNICALL Java_com_framegeneration_fsr3_FSR3Native_getJitterOffset__F(
@@ -942,9 +948,15 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeExecut
     JNIEnv* env, jclass clazz, jlong colorTexture, jlong outputTexture,
     jint srcWidth, jint srcHeight, jint dstWidth, jint dstHeight) {
     FSR_JNI_ENV_CHECK(env, JNI_FALSE);
-    // Forward to the existing implementation with default flags disabled.
+    // Legacy entry has no temporal textures; the complete entry rejects them explicitly.
     return Java_com_framegeneration_fsr3_FSR3Native_executeFSR4AIUpscale(
-        env, clazz, colorTexture, outputTexture, srcWidth, srcHeight, dstWidth, dstHeight,
+        env, clazz, colorTexture, 0, 0, 0, 0, 0, outputTexture,
+        srcWidth, srcHeight, dstWidth, dstHeight,
+        0.0f, 0.0f, static_cast<jfloat>(srcWidth), static_cast<jfloat>(srcHeight),
+        GetFrameIndex(), g_frameTimeDelta.load(), 1.0f, JNI_TRUE,
+        0.05f, 1000.0f, 1.0472f,
+        0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f,
+        1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f,
         JNI_FALSE, JNI_FALSE);
 }
 

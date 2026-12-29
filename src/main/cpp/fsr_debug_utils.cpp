@@ -442,28 +442,6 @@ void FSRDebug_VisualizeMotionVectors(
 
     FSRDebug_LogInfo(context, "Visualize motion vectors: %ux%u", width, height);
 
-    const char* vertexShader = 
-        "#version 450 core\n"
-        "layout(location = 0) in vec2 aPosition;\n"
-        "layout(location = 1) in vec2 aTexCoord;\n"
-        "out vec2 vTexCoord;\n"
-        "void main() {\n"
-        "    gl_Position = vec4(aPosition, 0.0, 1.0);\n"
-        "    vTexCoord = aTexCoord;\n"
-        "}\n";
-
-    const char* fragmentShader = 
-        "#version 450 core\n"
-        "in vec2 vTexCoord;\n"
-        "out vec4 fragColor;\n"
-        "uniform sampler2D uMotionVectors;\n"
-        "uniform float uScale;\n"
-        "void main() {\n"
-        "    vec2 motion = texture(uMotionVectors, vTexCoord).rg;\n"
-        "    vec2 color = motion * uScale * 0.5 + 0.5;\n"
-        "    fragColor = vec4(color, 0.5, 1.0);\n"
-        "}\n";
-
     FSRDebug_LogDebug(context, "MotionVectorScale=%.2f", context->config.motionVectorScale);
 
     context->stats.visualizationCount++;

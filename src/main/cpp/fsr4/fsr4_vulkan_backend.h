@@ -60,9 +60,17 @@ struct FSR4InputResources {
     VkDeviceMemory motionVectorMemory = VK_NULL_HANDLE;
     VkFormat motionVectorFormat = VK_FORMAT_R16G16_SFLOAT;
 
+    VkImage exposureImage = VK_NULL_HANDLE;
+    VkImageView exposureView = VK_NULL_HANDLE;
+    VkDeviceMemory exposureMemory = VK_NULL_HANDLE;
+
     VkImage reactiveMaskImage = VK_NULL_HANDLE;
     VkImageView reactiveMaskView = VK_NULL_HANDLE;
     VkDeviceMemory reactiveMaskMemory = VK_NULL_HANDLE;
+
+    VkImage transparencyMaskImage = VK_NULL_HANDLE;
+    VkImageView transparencyMaskView = VK_NULL_HANDLE;
+    VkDeviceMemory transparencyMaskMemory = VK_NULL_HANDLE;
 
     VkImage outputImage = VK_NULL_HANDLE;
     VkImageView outputView = VK_NULL_HANDLE;
@@ -100,6 +108,10 @@ struct FSR4InternalResources {
     VkImage historyImage = VK_NULL_HANDLE;
     VkImageView historyView = VK_NULL_HANDLE;
     VkDeviceMemory historyMemory = VK_NULL_HANDLE;
+
+    VkImage defaultExposureImage = VK_NULL_HANDLE;
+    VkImageView defaultExposureView = VK_NULL_HANDLE;
+    VkDeviceMemory defaultExposureMemory = VK_NULL_HANDLE;
 
     VkImage reprojectedImage = VK_NULL_HANDLE;
     VkImageView reprojectedView = VK_NULL_HANDLE;
@@ -237,6 +249,8 @@ struct VulkanBackendImpl {
     VkCommandPool graphicsCommandPool = VK_NULL_HANDLE;
     VkCommandPool computeCommandPool = VK_NULL_HANDLE;
     VkCommandPool asyncComputeCommandPool = VK_NULL_HANDLE;  // Command pool for async compute
+    bool ownsGraphicsCommandPool = true;
+    bool ownsComputeCommandPool = true;
 
     // Descriptor pool for FSR4
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
@@ -354,7 +368,8 @@ struct VulkanBackendImpl {
     bool allocateDescriptorSets(VkDescriptorSet& descriptorSet);
     void updateDescriptorSet(VkDescriptorSet descriptorSet,
                             const FSR4InputResources& resources,
-                            const FSR4InternalResources& internal);
+                            const FSR4InternalResources& internal,
+                            VkBuffer constantsBuffer);
 
     // RCAS-specific resource management
     bool createRCASResources();

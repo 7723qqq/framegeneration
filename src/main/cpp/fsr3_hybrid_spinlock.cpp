@@ -163,7 +163,6 @@ bool HybridSpinlock_WaitForGpuCompletion() {
     uint32_t spinCount = 0;
 
     bool useHybrid = (s_hybridSpinlock.mode.load() == static_cast<int>(HybridSpinlockMode::Adaptive));
-    bool useSleep = (s_hybridSpinlock.mode.load() == static_cast<int>(HybridSpinlockMode::Sleep));
 
     if (useHybrid) {
         while (spinCount < HYBRID_SPINLOCK_MAX_SPIN_ITERATIONS) {

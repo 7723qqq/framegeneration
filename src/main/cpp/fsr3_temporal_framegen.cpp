@@ -218,60 +218,6 @@ static FfxResource createFfxResourceFromVkImage(
     return resource;
 }
 
-static MotionVectorAnalysis analyzeMotionVectors(
-    const float* motionData,
-    uint32_t width,
-    uint32_t height
-) {
-    MotionVectorAnalysis analysis;
-
-    if (motionData == nullptr || width == 0 || height == 0) {
-        return analysis;
-    }
-
-    const uint32_t pixelCount = width * height;
-    float sumMagnitude = 0.0f;
-    float maxMagnitude = 0.0f;
-    float sumSquaredMagnitude = 0.0f;
-
-    std::fill(analysis.motionHistogram, analysis.motionHistogram + 16, 0.0f);
-
-    for (uint32_t i = 0; i < pixelCount; ++i) {
-        float mx = motionData[i * 2];
-        float my = motionData[i * 2 + 1];
-        float magnitude = std::sqrt(mx * mx + my * my);
-
-        sumMagnitude += magnitude;
-        maxMagnitude = std::max(maxMagnitude, magnitude);
-        sumSquaredMagnitude += magnitude * magnitude;
-
-        uint32_t binIndex = std::min(static_cast<uint32_t>(magnitude * 16.0f), 15u);
-        analysis.motionHistogram[binIndex] += 1.0f;
-    }
-
-    analysis.avgMotionMagnitude = sumMagnitude / pixelCount;
-    analysis.maxMotionMagnitude = maxMagnitude;
-
-    float avgSquared = sumSquaredMagnitude / pixelCount;
-    analysis.motionVariance = avgSquared - (analysis.avgMotionMagnitude * analysis.avgMotionMagnitude);
-
-    for (uint32_t i = 0; i < 16; ++i) {
-        analysis.motionHistogram[i] /= pixelCount;
-    }
-
-    analysis.hasSignificantMotion = (analysis.avgMotionMagnitude > MOTION_VECTOR_THRESHOLD);
-
-    float histogramEntropy = 0.0f;
-    for (uint32_t i = 0; i < 16; ++i) {
-        if (analysis.motionHistogram[i] > 0.0f) {
-            histogramEntropy -= analysis.motionHistogram[i] * std::log2(analysis.motionHistogram[i]);
-        }
-    }
-    analysis.sceneChangeDetected = (histogramEntropy < 1.0f && analysis.avgMotionMagnitude > 2.0f);
-
-    return analysis;
-}
-
 static void updateTemporalStability(
     TemporalStabilityData& temporalData,
     const MotionVectorAnalysis& currentMotion,

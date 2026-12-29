@@ -122,6 +122,8 @@ extern std::string g_fallbackReason;
 
 extern std::unique_ptr<std::set<uint32_t>> g_registeredGLMemoryObjectsPtr;
 extern std::unique_ptr<std::set<uint32_t>> g_registeredGLSemaphoresPtr;
+extern std::mutex g_registeredGLObjectsMutex;
+void EnsureGLObjectRegistries();
 
 extern JavaVM* g_jvm;
 

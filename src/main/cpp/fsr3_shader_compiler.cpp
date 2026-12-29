@@ -1,5 +1,6 @@
 #include "fsr3_shader_compiler.h"
 #include "fsr3_error_handling.h"
+#include "fsr3_vulkan_utils.h"
 
 #include <vulkan/vulkan.h>
 
@@ -62,29 +63,13 @@ VkShaderModule ShaderCompiler::compileFromSource(const std::string& source, VkSh
 }
 
 VkShaderModule ShaderCompiler::loadFromSPIRV(const std::string& filepath) {
-    std::ifstream file(filepath, std::ios::binary | std::ios::ate);
-    if (!file.is_open()) {
-        FSR3_LOG_ERROR("Failed to open SPIR-V file: %s", filepath.c_str());
+    std::vector<uint32_t> spirv = vulkan_utils::LoadSPIRVFile(filepath);
+    if (spirv.empty()) {
+        FSR3_LOG_ERROR("Failed to load SPIR-V file through the shared resource loader: %s", filepath.c_str());
         return VK_NULL_HANDLE;
     }
 
-    size_t fileSize = file.tellg();
-    file.seekg(0);
-
-    if (fileSize == 0 || fileSize % sizeof(uint32_t) != 0) {
-        FSR3_LOG_ERROR("Invalid SPIR-V file size: %zu", fileSize);
-        return VK_NULL_HANDLE;
-    }
-
-    std::vector<uint32_t> spirv(fileSize / sizeof(uint32_t));
-    file.read(reinterpret_cast<char*>(spirv.data()), fileSize);
-
-    if (!file) {
-        FSR3_LOG_ERROR("Failed to read SPIR-V file");
-        return VK_NULL_HANDLE;
-    }
-
-    FSR3_LOG_INFO("Loaded SPIR-V: %s (%zu bytes)", filepath.c_str(), fileSize);
+    FSR3_LOG_INFO("Loaded SPIR-V: %s (%zu bytes)", filepath.c_str(), spirv.size() * sizeof(uint32_t));
     return createShaderModule(spirv);
 }
 

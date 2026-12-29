@@ -9,6 +9,8 @@
 #include <map>
 #include <chrono>
 
+#include "jni_array_utils.h"
+#include "scope_guard.h"
 #include "fsr_version_manager.h"
 #include "fsr3_native_interface.h"
 

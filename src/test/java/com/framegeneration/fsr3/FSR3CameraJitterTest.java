@@ -136,7 +136,7 @@ public class FSR3CameraJitterTest {
     @Test
     @DisplayName("applyJitterToProjection: null matrix returns zero array")
     void testApplyJitterNullMatrix() {
-        float[] result = FSR3CameraJitter.applyJitterToProjection(null, 1920, 1080);
+        float[] result = FSR3CameraJitter.applyJitterToProjection((float[]) null, 1920, 1080);
         assertNotNull(result);
         assertEquals(16, result.length);
         for (float v : result) {
@@ -185,5 +185,61 @@ public class FSR3CameraJitterTest {
         float[] result = FSR3CameraJitter.applyJitterToProjection(identity, 0, 0);
         assertNotNull(result);
         assertEquals(16, result.length);
+    }
+
+    @Test
+    @DisplayName("scaled frame jitter is the only projection and dispatch offset source")
+    void testScaledJitterAndCanonicalProjectionOffset() {
+        FSR3CameraJitter jitter = FSR3CameraJitter.getInstance();
+        jitter.initialize(1920, 1080);
+        FSR3CameraJitter.updateJitter(2, 2.0f);
+
+        float expectedX = FSR3CameraJitter.calculateJitterX(2) * 4.0f;
+        float expectedY = FSR3CameraJitter.calculateJitterY(2) * 4.0f;
+        assertEquals(expectedX, FSR3CameraJitter.getJitterX(), 1e-6f);
+        assertEquals(expectedY, FSR3CameraJitter.getJitterY(), 1e-6f);
+
+        float[] identity = new float[16];
+        identity[0] = 1.0f; identity[5] = 1.0f;
+        identity[10] = 1.0f; identity[15] = 1.0f;
+        float[] result = FSR3CameraJitter.applyJitterToProjection(identity, 1920, 1080);
+        assertEquals(2.0f * expectedX / 1920.0f, result[8], 1e-6f);
+        assertEquals(-2.0f * expectedY / 1080.0f, result[9], 1e-6f);
+        jitter.shutdown();
+    }
+
+    @Test
+    @DisplayName("camera parameters derive near/far and vertical radians from the current projection")
+    void testCameraParametersFromProjection() {
+        float near = 0.05f;
+        float far = 256.0f;
+        float[] projection = new float[16];
+        projection[0] = 1.0f;
+        projection[5] = 1.0f / (float) Math.tan(Math.toRadians(35.0));
+        projection[10] = -(far + near) / (far - near);
+        projection[11] = -1.0f;
+        projection[14] = -2.0f * far * near / (far - near);
+
+        FSR3CameraJitter.CameraParameters parameters =
+            FSR3CameraJitter.deriveCameraParameters(projection);
+        assertTrue(parameters.valid());
+        assertEquals(near, parameters.nearPlane(), 1e-5f);
+        assertEquals(far, parameters.farPlane(), 0.05f);
+        assertEquals((float) Math.toRadians(70.0), parameters.verticalFovRadians(), 1e-5f);
+    }
+
+    @Test
+    @DisplayName("invalid projection does not acquire synthetic camera defaults")
+    void testCameraParametersRejectInvalidProjection() {
+        FSR3CameraJitter.CameraParameters parameters =
+            FSR3CameraJitter.deriveCameraParameters(new float[16]);
+        assertFalse(parameters.valid());
+    }
+
+    @Test
+    @DisplayName("mip bias follows render-to-display resolution ratio")
+    void testMipBias() {
+        assertEquals(-1.0f, FSR3CameraJitter.computeMipBias(960, 1920), 1e-6f);
+        assertEquals(0.0f, FSR3CameraJitter.computeMipBias(1920, 1920), 1e-6f);
     }
 }

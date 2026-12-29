@@ -181,26 +181,27 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_initializeFS
 }
 
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_dispatchFSR3ZeroCopy(
-    JNIEnv* env, jclass clazz, jlong colorTex, jlong depthTex, jlong motionTex, jlong outputTex,
-    jfloat jitterX, jfloat jitterY, jfloat sharpness, jfloat deltaTime, jboolean reset) {
+    JNIEnv* env, jclass clazz,
+    jlong colorTex, jlong depthTex, jlong motionTex, jlong reactiveTex, jlong transparencyTex, jlong outputTex,
+    jint reactiveGlTexture, jint transparencyGlTexture,
+    jfloat jitterX, jfloat jitterY, jfloat sharpness, jfloat deltaTime, jboolean reset,
+    jfloat cameraNear, jfloat cameraFar, jfloat cameraFovVerticalRadians) {
     FSR_JNI_ENV_CHECK(env, JNI_FALSE);
-    LOGD("[dispatchFSR3ZeroCopy] Called: colorTex=0x%llX, outputTex=0x%llX, sharpness=%.2f, dt=%.3f",
-         (unsigned long long)colorTex, (unsigned long long)outputTex, sharpness, deltaTime);
+    LOGD("[dispatchFSR3ZeroCopy] color=0x%llX output=0x%llX reactive=0x%llX transparency=0x%llX dt=%.3f",
+         (unsigned long long)colorTex, (unsigned long long)outputTex,
+         (unsigned long long)reactiveTex, (unsigned long long)transparencyTex, deltaTime);
     auto& res = framegen::zerocopy::GetZeroCopyResources();
-    // Debt fix: depth/motion handles were previously dropped, leaving the FSR3
-    // temporal upscaler running without motion vectors or depth.
-    VkImage depthImage = (depthTex != 0)
-        ? reinterpret_cast<VkImage>(static_cast<uintptr_t>(depthTex)) : VK_NULL_HANDLE;
-    VkImage motionImage = (motionTex != 0)
-        ? reinterpret_cast<VkImage>(static_cast<uintptr_t>(motionTex)) : VK_NULL_HANDLE;
+    auto toVkImage = [](jlong handle) {
+        return handle != 0 ? reinterpret_cast<VkImage>(static_cast<uintptr_t>(handle)) : VK_NULL_HANDLE;
+    };
     bool success = framegen::zerocopy::ExecuteZeroCopyFSRPipelineEx(
-        static_cast<GLuint>(colorTex),
-        static_cast<GLuint>(outputTex),
-        res.inputVkImage,
-        res.outputVkImage,
+        static_cast<GLuint>(colorTex), static_cast<GLuint>(outputTex),
+        res.inputVkImage, res.outputVkImage,
         res.renderWidth, res.renderHeight, res.displayWidth, res.displayHeight,
         jitterX, jitterY, deltaTime, sharpness, reset == JNI_TRUE,
-        depthImage, motionImage, 0.0f, 0.0f,
+        toVkImage(depthTex), toVkImage(motionTex), toVkImage(reactiveTex), toVkImage(transparencyTex),
+        static_cast<GLuint>(reactiveGlTexture), static_cast<GLuint>(transparencyGlTexture),
+        cameraNear, cameraFar, cameraFovVerticalRadians,
         VK_NULL_HANDLE, VK_NULL_HANDLE);
     if (!success) {
         LOGW("[dispatchFSR3ZeroCopy] ExecuteZeroCopyFSRPipeline failed (sharpness=%.2f, dt=%.2f)", sharpness, deltaTime);
@@ -216,7 +217,6 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_cleanupFSR3ZeroC
     // semaphores, FSR3 upscaler context and command pool. Previously only
     // the frame-sync manager was cleaned, leaking the whole set on every
     // resolution rebuild. Must run on the render thread (destroys GL objects).
-    framegen::zerocopy::CleanupZeroCopyInterop();
     framegen::zerocopy::GetZeroFrameSyncManager().Cleanup();
     LOGI("[cleanupFSR3ZeroCopy] Cleanup complete");
 }
@@ -225,7 +225,8 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeImport
     JNIEnv* env, jclass clazz, jint glSemaphore, jlong win32Handle) {
     FSR_JNI_ENV_CHECK(env, JNI_FALSE);
 #ifdef _WIN32
-    if (glSemaphore == 0) {
+    std::lock_guard<std::mutex> jniLock(getFsrJniMutex());
+    if (glSemaphore <= 0) {
         LOGE("[importSemaphoreWin32Handle] Invalid GL semaphore: %d", glSemaphore);
         return JNI_FALSE;
     }
@@ -239,14 +240,22 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeImport
         return JNI_FALSE;
     }
 
-    if (!FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT) {
-        LOGE("[importSemaphoreWin32Handle] glImportSemaphoreWin32HandleEXT function pointer null");
+    if (!FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT ||
+        !FSR3OpenGL::GLExtensions::glSemaphoreParameterui64vEXT) {
+        LOGE("[importSemaphoreWin32Handle] Required GL semaphore function pointer null");
         return JNI_FALSE;
     }
 
-    FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT(glSemaphore, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, (void*)(uintptr_t)win32Handle);
-
+    while (glGetError() != GL_NO_ERROR) {}
+    GLuint64 semaphoreType = GL_SEMAPHORE_TYPE_BINARY_EXT;
+    FSR3OpenGL::GLExtensions::glSemaphoreParameterui64vEXT(
+        glSemaphore, GL_SEMAPHORE_TYPE_EXT, &semaphoreType);
     GLenum glError = glGetError();
+    if (glError == GL_NO_ERROR) {
+        FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT(
+            glSemaphore, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, (void*)(uintptr_t)win32Handle);
+        glError = glGetError();
+    }
     if (glError != GL_NO_ERROR) {
         LOGE("[importSemaphoreWin32Handle] glImportSemaphoreWin32HandleEXT failed: 0x%X", glError);
         return JNI_FALSE;
@@ -259,6 +268,11 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeImport
         info.win32Handle = (HANDLE)(uintptr_t)win32Handle;
         info.imported = true;
         g_glSemaphoreRegistry[glSemaphore] = info;
+    }
+    {
+        std::lock_guard<std::mutex> registryLock(g_registeredGLObjectsMutex);
+        EnsureGLObjectRegistries();
+        g_registeredGLSemaphoresPtr->insert(static_cast<GLuint>(glSemaphore));
     }
 
     LOGI("[importSemaphoreWin32Handle] Successfully imported GL semaphore=%d, Win32 handle=0x%llX",
@@ -277,7 +291,8 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeRegisterGL
         LOGW("[registerGLMemoryObject] Invalid GL memory object=0");
         return;
     }
-    std::lock_guard<std::mutex> lock(getFsrJniMutex());
+    std::lock_guard<std::mutex> lock(g_registeredGLObjectsMutex);
+    EnsureGLObjectRegistries();
     g_registeredGLMemoryObjectsPtr->insert(static_cast<GLuint>(glMemoryObject));
     LOGI("[registerGLMemoryObject] Registered GL memory object: %u", glMemoryObject);
 }
@@ -289,7 +304,8 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeRegisterGL
         LOGW("[registerGLSemaphore] Invalid GL semaphore=0");
         return;
     }
-    std::lock_guard<std::mutex> lock(getFsrJniMutex());
+    std::lock_guard<std::mutex> lock(g_registeredGLObjectsMutex);
+    EnsureGLObjectRegistries();
     g_registeredGLSemaphoresPtr->insert(static_cast<GLuint>(glSemaphore));
     LOGI("[registerGLSemaphore] Registered GL semaphore: %u", glSemaphore);
 }
@@ -389,7 +405,8 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_dispatchFSR3
         res.outputVkImage,
         res.renderWidth, res.renderHeight, res.displayWidth, res.displayHeight,
         jitterX, jitterY, deltaTime, sharpness, false,
-        depthImage, motionImage, 0.0f, 0.0f,
+        depthImage, motionImage, VK_NULL_HANDLE, VK_NULL_HANDLE,
+        0, 0, 0.0f, 0.0f, 0.0f,
         waitSem, signalSem);
     if (!success) {
         LOGW("[dispatchFSR3ZeroCopyWithSemaphores] ExecuteZeroCopyFSRPipeline failed (sharpness=%.2f, dt=%.2f)", sharpness, deltaTime);
@@ -420,7 +437,8 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_dispatchFSR3
         res.outputVkImage,
         res.renderWidth, res.renderHeight, res.displayWidth, res.displayHeight,
         jitterX, jitterY, deltaTime, sharpness, reset == JNI_TRUE,
-        depthImage, motionImage, 0.0f, 0.0f,
+        depthImage, motionImage, VK_NULL_HANDLE, VK_NULL_HANDLE,
+        0, 0, 0.0f, 0.0f, 0.0f,
         waitSem, signalSem);
     if (!success) {
         LOGW("[dispatchFSR3ZeroCopyWithSemaphoresEx] ExecuteZeroCopyFSRPipeline failed (sharpness=%.2f, dt=%.2f)", sharpness, deltaTime);
@@ -562,30 +580,8 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_registerGLSemaph
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_importSemaphoreWin32HandleNative(
     JNIEnv* env, jclass clazz, jint glSemaphore, jlong vkSemaphoreHandle) {
     FSR_JNI_ENV_CHECK(env, JNI_FALSE);
-    if (glSemaphore <= 0 || vkSemaphoreHandle <= 0) {
-        LOGW("[importSemaphoreWin32HandleNative] Invalid parameters: gl=%d, vk=%llu",
-             glSemaphore, (unsigned long long)vkSemaphoreHandle);
-        return JNI_FALSE;
-    }
-    std::lock_guard<std::mutex> lock(getFsrJniMutex());
-
-    if (!FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT) {
-        FSR3OpenGL::GLExtensions::Initialize();
-    }
-    if (!FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT) {
-        LOGE("[importSemaphoreWin32HandleNative] glImportSemaphoreWin32HandleEXT not available");
-        return JNI_FALSE;
-    }
-
-    FSR3OpenGL::GLExtensions::glImportSemaphoreWin32HandleEXT(
-        static_cast<GLuint>(glSemaphore),
-        0x8EBB,
-        reinterpret_cast<void*>(static_cast<uintptr_t>(vkSemaphoreHandle))
-    );
-
-    g_registeredGLSemaphoresPtr->insert(static_cast<GLuint>(glSemaphore));
-    LOGI("[importSemaphoreWin32HandleNative] GL=%u, VK=%llu", glSemaphore, (unsigned long long)vkSemaphoreHandle);
-    return JNI_TRUE;
+    return Java_com_framegeneration_fsr3_FSR3Native_nativeImportSemaphoreWin32Handle(
+        env, clazz, glSemaphore, vkSemaphoreHandle);
 }
 
 // [duplicate importSemaphoreWin32HandleNative stub removed]

@@ -180,7 +180,7 @@ inline void StrapdownInertialSystem::update(
     uint64_t frameIndex,
     float deltaTimeMs,
     const glm::quat& cameraOrientation,
-    const glm::vec3& cameraPosition,
+    const glm::vec3& /*cameraPosition*/,
     const glm::vec3& cameraVelocity
 ) {
     if (!initialized_ || !config_.enableTimeScaleCorrection) {
@@ -226,11 +226,11 @@ inline void StrapdownInertialSystem::update(
     lastPredictedDeltaTimeMs_ = deltaTimeMs;
 }
 
-inline void StrapdownInertialSystem::updateOrientation(const glm::quat& newOrientation, float deltaTime) {
+inline void StrapdownInertialSystem::updateOrientation(const glm::quat& newOrientation, float /*deltaTime*/) {
     state_.orientation = glm::normalize(newOrientation);
 }
 
-inline void StrapdownInertialSystem::updateVelocity(const glm::vec3& newVelocity, float deltaTime) {
+inline void StrapdownInertialSystem::updateVelocity(const glm::vec3& newVelocity, float /*deltaTime*/) {
     state_.velocity = newVelocity;
 }
 
@@ -278,7 +278,7 @@ inline glm::quat StrapdownInertialSystem::predictOrientation(float deltaTime) co
     return glm::normalize(prediction * state_.orientation);
 }
 
-inline glm::vec3 StrapdownInertialSystem::predictVelocity(float deltaTime) const {
+inline glm::vec3 StrapdownInertialSystem::predictVelocity(float /*deltaTime*/) const {
     return state_.velocity;
 }
 
@@ -305,8 +305,8 @@ inline float StrapdownInertialSystem::computeConfidence(const glm::vec2& motionV
 inline StrapdownInertialSystem::MotionVectorCorrection
 StrapdownInertialSystem::correctMotionVector(
     const glm::vec2& motionVector,
-    float motionVectorScaleX,
-    float motionVectorScaleY,
+    float /*motionVectorScaleX*/,
+    float /*motionVectorScaleY*/,
     float cameraNear,
     float cameraFovVertical
 ) const {
@@ -320,8 +320,6 @@ StrapdownInertialSystem::correctMotionVector(
         result.isValid = true;
         return result;
     }
-
-    float deltaTimeScale = computeDeltaTimeScale(16.67f, lastPredictedDeltaTimeMs_);
 
     float viewSpaceToMeters = computeViewSpaceToMetersFactor(cameraNear, cameraFovVertical);
 

@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include <cstdint>
+#include "fsr4/fsr4_dispatch.h"
 
 // ============================================================================
 // Forward declarations -- functions under test
@@ -346,6 +347,15 @@ TEST(CombinedFlagsTest, AllFlagsUint32Representation) {
     // All flags occupy bits 0-11 inclusive
     uint32_t expected = (1U << 12) - 1;  // 0xFFF
     EXPECT_EQ(static_cast<uint32_t>(all), expected);
+}
+
+TEST(FSR4DispatchContract, CompleteTemporalInputsHaveExplicitDefaults) {
+    fsr4::vulkan::DispatchParams params = {};
+    EXPECT_EQ(params.exposureImage, VK_NULL_HANDLE);
+    EXPECT_EQ(params.reactiveMaskImage, VK_NULL_HANDLE);
+    EXPECT_EQ(params.transparencyMaskImage, VK_NULL_HANDLE);
+    EXPECT_FLOAT_EQ(params.preExposure, 1.0f);
+    EXPECT_EQ(params.frameIndex, 0u);
 }
 
 }  // namespace

@@ -614,7 +614,7 @@ void ResetFrameIndex() {
 }
 
 uint32_t GetFrameIndex() {
-    return g_fsr4FrameIndex;
+    return static_cast<uint32_t>(g_fsr4FrameIndex);
 }
 
 const char* GetGPUName() {

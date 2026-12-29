@@ -334,7 +334,7 @@ bool FrameGenerationManager::createOpticalFlowPipeline() {
     std::lock_guard<std::mutex> lock(mutex_);  // Fix: add missing lock
 
     VkShaderModule shaderModule = ShaderCompiler::getInstance().loadFromSPIRV(
-        "shaders/spirv/fsr3_optical_flow_compute.comp.spv");
+        "fsr3_optical_flow_compute.spv");
     if (shaderModule == VK_NULL_HANDLE) {
         FRAMEGEN_LOG_ERROR("Failed to load optical flow compute shader");
         return false;
@@ -409,7 +409,7 @@ bool FrameGenerationManager::createFrameInterpolationPipeline() {
     FRAMEGEN_LOG_DEBUG("Creating frame interpolation pipeline");
 
     VkShaderModule shaderModule = ShaderCompiler::getInstance().loadFromSPIRV(
-        "shaders/spirv/fsr3_frame_interpolation.comp.spv");
+        "fsr3_frame_interpolation.spv");
     if (shaderModule == VK_NULL_HANDLE) {
         FRAMEGEN_LOG_ERROR("Failed to load frame interpolation shader");
         return false;

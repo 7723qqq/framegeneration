@@ -34,6 +34,13 @@ struct FrameGenConfig {
     FfxSurfaceFormat backBufferFormat;
 };
 
+struct FrameGenCameraPose {
+    float position[3];
+    float up[3];
+    float right[3];
+    float forward[3];
+};
+
 struct FrameGenResources {
     VkImage opticalFlowVector;
     VkImageView opticalFlowVectorView;
@@ -56,9 +63,9 @@ struct FrameGenResources {
     VkImage outputFrame;
     VkImageView outputFrameView;
     VkDeviceMemory outputFrameMemory;
-    VkImage previousInterpolationSource;
-    VkImageView previousInterpolationSourceView;
-    VkDeviceMemory previousInterpolationSourceMemory;
+    VkImage interpolatedFrame;
+    VkImageView interpolatedFrameView;
+    VkDeviceMemory interpolatedFrameMemory;
 };
 
 class OfficialFrameGenerationManager {
@@ -67,15 +74,16 @@ public:
     ~OfficialFrameGenerationManager();
     bool initialize(VkDevice device, VkPhysicalDevice physicalDevice, VkQueue queue,
                     uint32_t queueFamilyIndex, const FrameGenConfig& config);
-    void cleanup();
+    bool cleanup();
     bool prepareFrame(
         VkCommandBuffer commandBuffer,
-        VkImageView depthBuffer,
-        VkImageView motionVectors,
+        VkImage depthBuffer,
+        VkImage motionVectors,
         float jitterX, float jitterY,
         float frameTimeDelta,
         float cameraNear, float cameraFar,
         float cameraFovVertical,
+        const FrameGenCameraPose& cameraPose,
         uint64_t frameId
     );
     bool computeOpticalFlow(
@@ -97,10 +105,14 @@ public:
     );
     FrameGenResources& getResources() { return resources_; }
     const FrameGenConfig& getConfig() const { return config_; }
-    bool isInitialized() const { return initialized_; }
+    bool isInitialized() const {
+        return initialized_ && opticalFlowContextCreated_ && frameInterpolationContextCreated_;
+    }
+    bool isOpticalFlowInitialized() const { return initialized_ && opticalFlowContextCreated_; }
+    bool isFrameInterpolationInitialized() const { return initialized_ && frameInterpolationContextCreated_; }
 private:
     bool createBackendInterface();
-    void cleanupInternal();
+    bool cleanupInternal();
     bool createOpticalFlowContext();
     bool createFrameInterpolationContext();
     bool createInternalResources();
@@ -136,6 +148,8 @@ private:
     bool opticalFlowContextCreated_ = false;
     bool frameInterpolationContextCreated_ = false;
     bool initialized_ = false;
+    bool sharedResourcesTransitioned_ = false;
+    bool interpolationOutputTransitioned_ = false;
     std::mutex mutex_;
     static constexpr size_t MAX_EFFECT_CONTEXTS = 4;
 };

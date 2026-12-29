@@ -166,6 +166,29 @@ private:
         void* pUserData);
 };
 
+// ---------------------------------------------------------------------------
+// Process-wide Vulkan context accessors.
+//
+// Implemented in vulkan_context_helper.cpp. The context is a lazily created
+// singleton; initializeVulkanBackend() creates instance + physical device +
+// logical device + command pool, cleanupVulkanBackend() tears them down.
+// ---------------------------------------------------------------------------
+bool initializeVulkanBackend(bool enableDebug);
+void cleanupVulkanBackend();
+
+VulkanContext* getVulkanContext();
+bool isVulkanInitialized();
+
+VkInstance getVkInstance();
+VkPhysicalDevice getVkPhysicalDevice();
+VkDevice getVkDevice();
+VkQueue getVkGraphicsQueue();
+uint32_t getVkGraphicsQueueFamilyIndex();
+VkCommandPool getVkCommandPool();
+
+std::string getDeviceName(VkPhysicalDevice device);
+const char* vkResultString(VkResult result);
+
 // Deprecated: Use VK_CHECK_RETURN(call) from vulkan_errors.h instead of VK_CHECK(result, msg).
 // The two-parameter VK_CHECK is replaced by VK_CHECK_RETURN which uses unified logging.
 // For void-returning checks, use VK_CHECK_LOG(call) instead of VK_CHECK_VOID.

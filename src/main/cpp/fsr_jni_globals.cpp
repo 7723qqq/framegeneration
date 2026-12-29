@@ -90,8 +90,20 @@ std::atomic<bool> g_glSharingExtensionsEnabled{false};
 std::atomic<float> g_reactiveMaskThresholdHigh{0.8f};
 std::atomic<float> g_reactiveMaskThresholdLow{0.2f};
 
-std::unique_ptr<std::set<uint32_t>> g_registeredGLMemoryObjectsPtr;
-std::unique_ptr<std::set<uint32_t>> g_registeredGLSemaphoresPtr;
+std::unique_ptr<std::set<uint32_t>> g_registeredGLMemoryObjectsPtr =
+    std::make_unique<std::set<uint32_t>>();
+std::unique_ptr<std::set<uint32_t>> g_registeredGLSemaphoresPtr =
+    std::make_unique<std::set<uint32_t>>();
+std::mutex g_registeredGLObjectsMutex;
+
+void EnsureGLObjectRegistries() {
+    if (!g_registeredGLMemoryObjectsPtr) {
+        g_registeredGLMemoryObjectsPtr = std::make_unique<std::set<uint32_t>>();
+    }
+    if (!g_registeredGLSemaphoresPtr) {
+        g_registeredGLSemaphoresPtr = std::make_unique<std::set<uint32_t>>();
+    }
+}
 
 std::mutex g_fsrJniMutex;
 

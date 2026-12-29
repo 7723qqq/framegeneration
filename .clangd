@@ -22,8 +22,6 @@ CompileFlags:
     - -Isrc/main/cpp/fidelityfx-official/include/FidelityFX/host
     - -Isrc/main/cpp/fidelityfx-official/include/FidelityFX/host/backends/vk
     - -Isrc/main/cpp/fidelityfx-official/include/FidelityFX/gpu
-    - -Iexternal/FidelityFX-SDK-2.1.1/sdk/include
-    - -Iamdsdk/amdsdk/FidelityFX-SDK-FSR4-SOURCE-CODE/Kits/FidelityFX/upscalers/fsr4/include/gpu
     - -Iexternal/glm-1.0.1
     - "-IC:/VulkanSDK/1.4.341.1/Include"
     - "-IC:/Program Files/Java/jdk-17/include"

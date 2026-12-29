@@ -343,17 +343,17 @@ private:
         return fp8Capable;
     }
 
-    bool loadModel(const std::string& modelPath) {
-        LOG_INFO("Loading FSR4 ONNX model: %s", modelPath.c_str());
+    bool loadModel(const std::string& modelFilePath) {
+        LOG_INFO("Loading FSR4 ONNX model: %s", modelFilePath.c_str());
 
-        std::ifstream file(modelPath, std::ios::binary);
+        std::ifstream file(modelFilePath, std::ios::binary);
         if (!file.is_open()) {
-            LOG_WARN("Cannot open model file: %s", modelPath.c_str());
+            LOG_WARN("Cannot open model file: %s", modelFilePath.c_str());
             return false;
         }
         file.close();
 
-        if (!inferenceEngine_->loadModel(modelPath)) {
+        if (!inferenceEngine_->loadModel(modelFilePath)) {
             LOG_ERROR("Failed to load ONNX model: %s", inferenceEngine_->getLastError().c_str());
             return false;
         }

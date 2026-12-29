@@ -4,6 +4,7 @@
 #include "fsr_jni_base.h"
 #include "fsr_jni_globals.h"
 #include "fsr3_vulkan_utils.h"  // For fsr3::vulkan_utils::findMemoryType
+#include "ffx_opengl_backend.h"
 
 #ifdef _WIN32
 #include <excpt.h>
@@ -157,7 +158,7 @@ FSR_JNI_ENV_CHECK(env, 0);
     info.height = static_cast<uint32_t>(height);
     info.vkImageId = imageKey;
     info.deviceMemory = deviceMemory;
-    info.memorySize = static_cast<uint32_t>(memReqs.size);
+    info.memorySize = memReqs.size;
     info.format = vkFormat;
 
 #ifdef _WIN32
@@ -323,6 +324,12 @@ FSR_JNI_ENV_CHECK_VOID(env);
     }
 #endif
 
+    if (info.glMemoryObject != 0 && FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT) {
+        FSR3OpenGL::GLExtensions::glDeleteMemoryObjectsEXT(1, &info.glMemoryObject);
+    }
+    if (info.glTexture != 0) {
+        glDeleteTextures(1, &info.glTexture);
+    }
     g_vkSharedImages.erase(it);
     LOGI("[nativeDestroyVulkanSharedImage] Image 0x%llX destroyed successfully",
          (unsigned long long)imageId);
@@ -397,7 +404,7 @@ FSR_JNI_ENV_CHECK(env, 0);
 }
 
 // ============================================================================
-// Vulkan shared image query JNI functions (2 functions, ~50 lines)
+// Vulkan shared image query JNI function
 // ============================================================================
 
 JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getVulkanSharedImageHandle(
@@ -415,35 +422,4 @@ JNIEXPORT jlong JNICALL Java_com_framegeneration_fsr3_FSR3Native_getVulkanShared
     LOGW("[getVulkanSharedImageHandle] vkImageId 0x%llX not found in shared image registry",
           (unsigned long long)vkImageId);
     return 0;
-}
-
-JNIEXPORT jlongArray JNICALL Java_com_framegeneration_fsr3_FSR3Native_getVulkanSharedImageSize(
-    JNIEnv* env, jclass clazz, jlong vkImageId) {
-    FSR_JNI_ENV_CHECK(env, 0);
-    jlongArray result = env->NewLongArray(2);
-    FSR_JNI_CHECK_EXCEPTION(env, nullptr);
-    if (!result) {
-        LOGE("[getVulkanSharedImageSize] Failed to allocate jlongArray");
-        return nullptr;
-    }
-    jlong size[2] = {0, 0};
-    if (vkImageId == 0) {
-        LOGW("[getVulkanSharedImageSize] Invalid vkImageId=0");
-        env->SetLongArrayRegion(result, 0, 2, size);
-        FSR_JNI_CHECK_EXCEPTION(env, nullptr);
-        return result;
-    }
-    std::lock_guard<std::mutex> lock(getFsrJniMutex());
-    auto it = g_vkSharedImages.find(static_cast<uint64_t>(vkImageId));
-    if (it != g_vkSharedImages.end()) {
-        size[0] = static_cast<jlong>(it->second.width);
-        size[1] = static_cast<jlong>(it->second.height);
-        LOGI("[getVulkanSharedImageSize] vkImageId 0x%llX -> %lldx%lld",
-              (unsigned long long)vkImageId, (long long)size[0], (long long)size[1]);
-    } else {
-        LOGW("[getVulkanSharedImageSize] vkImageId 0x%llX not found", (unsigned long long)vkImageId);
-    }
-    env->SetLongArrayRegion(result, 0, 2, size);
-    FSR_JNI_CHECK_EXCEPTION(env, nullptr);
-    return result;
 }

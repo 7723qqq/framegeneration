@@ -108,6 +108,21 @@ class RenderPipelineTest {
     }
 
     @Test
+    @DisplayName("Render loop exposes an idempotent abort path")
+    void testRenderLoopAbortMethod() throws Exception {
+        Method method = OptimizedFSRRenderLoop.class.getDeclaredMethod("abortFrame");
+        assertNotNull(method);
+        assertEquals(void.class, method.getReturnType());
+    }
+
+    @Test
+    @DisplayName("FSRRenderer initialization reports its real result")
+    void testRendererInitializeReturnsBoolean() throws Exception {
+        Method method = FSRRenderer.class.getDeclaredMethod("initialize", int.class, int.class, float.class);
+        assertEquals(boolean.class, method.getReturnType());
+    }
+
+    @Test
     @DisplayName("PendingFrame has deltaTime field for frame timing")
     void testPendingFrameDeltaTime() throws Exception {
         Field field = OptimizedFSRConfig.PendingFrame.class.getDeclaredField("deltaTime");

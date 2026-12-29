@@ -459,10 +459,9 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* reserved) {
         g_managerContexts.clear();
     }
 
-    if (g_registeredGLMemoryObjectsPtr) {
+    {
+        std::lock_guard<std::mutex> registryLock(g_registeredGLObjectsMutex);
         g_registeredGLMemoryObjectsPtr.reset();
-    }
-    if (g_registeredGLSemaphoresPtr) {
         g_registeredGLSemaphoresPtr.reset();
     }
 

@@ -121,7 +121,7 @@ public class FSR3FileIntegrityChecker {
         "shaders/spirv/fsr3_easu.spv",
         "shaders/spirv/fsr3_rcas.spv",
         "shaders/spirv/fsr3_motion_vector.spv",
-        "native/windows/x64/fsr3_vulkanmod.dll"
+        "native/windows/x64/fsr_native.dll"
     };
 
     private static final String[] HIGH_PRIORITY_RESOURCES = {

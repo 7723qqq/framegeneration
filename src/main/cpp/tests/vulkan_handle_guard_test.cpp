@@ -37,17 +37,17 @@ TEST_F(VulkanHandleGuardTest, SafeGetReturnsNullInitially) {
 }
 
 TEST_F(VulkanHandleGuardTest, SafeSetThenGetReturnsSame) {
-    VkDevice testDevice = reinterpret_cast<VkDevice>(0xDEADBEEF);
+    VkDevice testDevice = reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0xDEADBEEFu));
     vulkan_handle_guard::SafeSetVkDevice(testDevice);
     EXPECT_EQ(testDevice, vulkan_handle_guard::SafeGetVkDevice());
 
-    VkPhysicalDevice testPhys = reinterpret_cast<VkPhysicalDevice>(0xCAFEBABE);
+    VkPhysicalDevice testPhys = reinterpret_cast<VkPhysicalDevice>(static_cast<uintptr_t>(0xCAFEBABEu));
     vulkan_handle_guard::SafeSetVkPhysicalDevice(testPhys);
     EXPECT_EQ(testPhys, vulkan_handle_guard::SafeGetVkPhysicalDevice());
 }
 
 TEST_F(VulkanHandleGuardTest, ConcurrentReadersSafe) {
-    VkDevice testDevice = reinterpret_cast<VkDevice>(0xDEADBEEF);
+    VkDevice testDevice = reinterpret_cast<VkDevice>(static_cast<uintptr_t>(0xDEADBEEFu));
     vulkan_handle_guard::SafeSetVkDevice(testDevice);
 
     std::atomic<int> error_count{0};

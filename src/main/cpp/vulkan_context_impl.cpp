@@ -1,6 +1,7 @@
 #include "vulkan_context.h"
 #include "vulkan_resource_manager.h"
 #include "fsr3_logging.h"
+#include "vulkan_semaphore_utils.h"
 
 #ifdef _WIN32
     #include <windows.h>
@@ -120,14 +121,20 @@ bool VulkanContext::Initialize(const VulkanInitConfig& config) {
 
     CheckGLInteropSupport();
 
+    // Mark the context initialised before handing `this` to the resource
+    // manager: VulkanResourceManager::Initialize() rejects a context whose
+    // IsInitialized() is still false, so claiming it afterwards was a
+    // guaranteed failure that aborted device bring-up.
+    initialized_ = true;
+
     resourceManager_ = std::make_unique<VulkanResourceManager>();
     if (!resourceManager_->Initialize(this)) {
         lastError_ = "Failed to initialize resource manager";
         LOG_ERROR("[VulkanContext] %s", lastError_.c_str());
+        initialized_ = false;
         return false;
     }
 
-    initialized_ = true;
     LOG_INFO("[VulkanContext] Initialized successfully");
     return true;
 }
@@ -295,6 +302,18 @@ bool VulkanContext::CreateLogicalDevice() {
     deviceCreateInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     deviceCreateInfo.ppEnabledExtensionNames = extensions.data();
 
+    VkPhysicalDeviceTimelineSemaphoreFeatures supportedTimelineFeatures = {};
+    supportedTimelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    VkPhysicalDeviceFeatures2 supportedFeatures = {};
+    supportedFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    supportedFeatures.pNext = &supportedTimelineFeatures;
+    vkGetPhysicalDeviceFeatures2(physicalDevice_, &supportedFeatures);
+
+    VkPhysicalDeviceTimelineSemaphoreFeatures enabledTimelineFeatures = {};
+    if (supportedTimelineFeatures.timelineSemaphore == VK_TRUE) {
+        zerocopy::ConfigureTimelineDeviceFeatures(enabledTimelineFeatures, deviceCreateInfo);
+    }
+
     VkResult result = vkCreateDevice(physicalDevice_, &deviceCreateInfo, nullptr, &device_);
     if (result != VK_SUCCESS) {
         lastError_ = "Failed to create logical device: " + std::to_string(result);
@@ -336,13 +355,57 @@ bool VulkanContext::CreateCommandPool() {
 }
 
 bool VulkanContext::CheckGLInteropSupport() {
-#ifdef FSR3_USE_OPENGL
-    glInteropSupported_ = (deviceFeatures_.vertexPipelineStoresAndAtomics == VK_TRUE &&
-                          deviceFeatures_.fragmentStoresAndAtomics == VK_TRUE);
-#else
+    // GL/Vulkan sharing needs BOTH:
+    //   1. external memory that can be exported/imported as a Win32 handle
+    //      (GL_EXT_memory_object_win32 <-> VK_KHR_external_memory_win32)
+    //   2. external timeline semaphores that can be exported/imported
+    //      (GL_EXT_semaphore_win32 <-> VK_KHR_external_semaphore_win32)
+    //
+    // This used to be a compile-time constant gated on FSR3_USE_OPENGL, which
+    // reported "No" on every build that did not define that macro even when the
+    // driver fully supported sharing. Probe the driver instead.
     glInteropSupported_ = false;
+
+    if (physicalDevice_ == VK_NULL_HANDLE) {
+        LOG_WARN("[VulkanContext] GL Interop check skipped: no physical device");
+        return false;
+    }
+
+    VkPhysicalDeviceExternalBufferInfo bufferInfo = {};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
+    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+#ifdef _WIN32
+    bufferInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#else
+    bufferInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 #endif
-    LOG_INFO("[VulkanContext] GL Interop supported: %s", glInteropSupported_ ? "Yes" : "No");
+
+    VkExternalBufferProperties bufferProps = {};
+    bufferProps.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
+    vkGetPhysicalDeviceExternalBufferProperties(physicalDevice_, &bufferInfo, &bufferProps);
+    const bool memoryExportable =
+        (bufferProps.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) != 0;
+
+    VkPhysicalDeviceExternalSemaphoreInfo semaphoreInfo = {};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO;
+#ifdef _WIN32
+    semaphoreInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#else
+    semaphoreInfo.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+#endif
+
+    VkExternalSemaphoreProperties semaphoreProps = {};
+    semaphoreProps.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES;
+    vkGetPhysicalDeviceExternalSemaphoreProperties(physicalDevice_, &semaphoreInfo, &semaphoreProps);
+    const bool semaphoreExportable =
+        (semaphoreProps.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0;
+
+    glInteropSupported_ = memoryExportable && semaphoreExportable;
+
+    LOG_INFO("[VulkanContext] GL Interop: memoryExport=%s semaphoreExport=%s -> %s",
+             memoryExportable ? "yes" : "no",
+             semaphoreExportable ? "yes" : "no",
+             glInteropSupported_ ? "supported" : "unsupported");
     return glInteropSupported_;
 }
 

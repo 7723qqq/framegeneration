@@ -28,6 +28,10 @@ public class OptimizedFSRFramePacing {
 
     private long lastFrameTime = 0;
     private long lastFrameStartTime = 0;
+    private long previousFrameHeadTimeNs = 0;
+    private long lastWorkTimeNs = 0;
+    private long lastDispatchWorkTimeNs = 0;
+    private long lastWaitTimeNs = 0;
     private float avgFrameTime = 0.0f;
     private int framesProcessed = 0;
 
@@ -94,6 +98,47 @@ public class OptimizedFSRFramePacing {
 
     public void recordFrameTime(long nanoTime) {
         this.lastFrameTime = nanoTime;
+    }
+
+    public void recordFrameHead(long nowNs) {
+        lastFrameTime = previousFrameHeadTimeNs == 0 ? 0 : Math.max(0, nowNs - previousFrameHeadTimeNs);
+        previousFrameHeadTimeNs = nowNs;
+        lastFrameStartTime = nowNs;
+        lastWorkTimeNs = 0;
+        lastDispatchWorkTimeNs = 0;
+        lastWaitTimeNs = 0;
+    }
+
+    public float getLastFrameDeltaMs() {
+        return lastFrameTime / 1_000_000.0f;
+    }
+
+    public void recordWorkCompleted(long nowNs) {
+        lastWorkTimeNs = lastFrameStartTime == 0 ? 0 : Math.max(0, nowNs - lastFrameStartTime);
+    }
+
+    public void recordDispatchWork(long durationNs) {
+        lastDispatchWorkTimeNs = Math.max(0, durationNs);
+    }
+
+    public void recordPacingWait(long durationNs) {
+        lastWaitTimeNs = Math.max(0, durationNs);
+    }
+
+    public long getLastWorkTimeNs() {
+        return lastWorkTimeNs;
+    }
+
+    public long getLastDispatchWorkTimeNs() {
+        return lastDispatchWorkTimeNs;
+    }
+
+    public long getLastWaitTimeNs() {
+        return lastWaitTimeNs;
+    }
+
+    public long getLastOtherWorkTimeNs() {
+        return Math.max(0, lastWorkTimeNs - lastDispatchWorkTimeNs);
     }
 
     public void recordFrameStartTime() {
@@ -184,17 +229,20 @@ public class OptimizedFSRFramePacing {
     public void applyFramePacingWait() {
         if (framePacingController == null) return;
 
-        long frameEndTime = System.nanoTime();
-        double actualFrameTimeMs = (frameEndTime - lastFrameStartTime) / 1_000_000.0;
-
-        double waitTimeMs = framePacingController.calculateWaitTime(actualFrameTimeMs);
+        recordWorkCompleted(System.nanoTime());
+        double workTimeMs = lastWorkTimeNs / 1_000_000.0;
+        double waitTimeMs = framePacingController.calculateWaitTime(workTimeMs);
+        lastWaitTimeNs = 0;
 
         if (waitTimeMs > 0.5) {
             long waitNanos = (long) (waitTimeMs * 1_000_000);
+            long waitStart = System.nanoTime();
             try {
                 Thread.sleep(waitNanos / 1_000_000, (int) (waitNanos % 1_000_000));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            } finally {
+                recordPacingWait(System.nanoTime() - waitStart);
             }
         }
     }
@@ -208,33 +256,35 @@ public class OptimizedFSRFramePacing {
      * Updates the frame pacing controller with actual performance data.
      */
     public void recordFramePacingStats(boolean frameGenerationEnabled, boolean zeroCopyEnabled) {
+        recordMeasuredFramePacing(frameGenerationEnabled, zeroCopyEnabled);
+    }
+
+    private void recordMeasuredFramePacing(boolean frameGenerationEnabled, boolean zeroCopyEnabled) {
         if (framePacingController == null) return;
 
-        long frameEndTime = System.nanoTime();
-        double actualFrameTimeMs = (frameEndTime - lastFrameStartTime) / 1_000_000.0;
+        double dispatchWorkMs = lastDispatchWorkTimeNs / 1_000_000.0;
+        double frameIntervalMs = lastFrameTime / 1_000_000.0;
+        framePacingController.recordInferenceTime(dispatchWorkMs);
 
-        double baselineRenderMs = Math.min(actualFrameTimeMs, 4.0);
-        double inferenceMs = Math.max(0, actualFrameTimeMs - baselineRenderMs);
-
-        framePacingController.recordInferenceTime(inferenceMs);
-
-        // Record FPS sample
-        try {
-            float fps = (actualFrameTimeMs > 0) ? (float) (1000.0 / actualFrameTimeMs) : 0.0f;
-            boolean withFSR3 = frameGenerationEnabled || zeroCopyEnabled;
-            FSR3ValidationSystem.getInstance().recordFPSSample(fps, withFSR3);
-        } catch (Exception e) {
-            FSR3Logger.debug("Failed to record FPS sample: {}", e.getMessage());
+        if (frameIntervalMs > 0.0) {
+            try {
+                float fps = (float) (1000.0 / frameIntervalMs);
+                FSR3ValidationSystem.getInstance().recordFPSSample(
+                    fps, frameGenerationEnabled || zeroCopyEnabled);
+            } catch (Exception e) {
+                FSR3Logger.debug("Failed to record FPS sample: {}", e.getMessage());
+            }
         }
 
-        // Record frame timing to pacing analyzer
         try {
             FramePacingAnalyzer.FrameRecord record = new FramePacingAnalyzer.FrameRecord();
             record.startTimeNs = lastFrameStartTime;
-            record.totalFrameTimeNs = (long) (actualFrameTimeMs * 1_000_000);
-            record.renderTimeNs = (long) (baselineRenderMs * 1_000_000);
-            record.fsrInferenceNs = (long) (inferenceMs * 1_000_000);
-            record.presentTimeNs = 0;
+            record.totalFrameTimeNs = lastFrameTime > 0
+                ? lastFrameTime
+                : lastWorkTimeNs + lastWaitTimeNs;
+            record.renderTimeNs = getLastOtherWorkTimeNs();
+            record.fsrInferenceNs = lastDispatchWorkTimeNs;
+            record.presentTimeNs = lastWaitTimeNs;
             framePacingController.getAnalyzer().recordFrame(record);
         } catch (Exception e) {
             FSR3Logger.debug("Failed to record frame pacing data: {}", e.getMessage());
@@ -262,7 +312,7 @@ public class OptimizedFSRFramePacing {
                 record.startTimeNs = frame.dispatchTimeNs;
                 record.totalFrameTimeNs = completionTimeNs - frame.dispatchTimeNs;
                 record.renderTimeNs = 0;
-                record.fsrInferenceNs = (long) (frame.deltaTime * 1_000_000_000L);
+                record.fsrInferenceNs = Math.max(0, completionTimeNs - frame.dispatchTimeNs);
                 record.presentTimeNs = 0;
                 framePacingController.getAnalyzer().recordFrame(record);
             }
@@ -282,40 +332,10 @@ public class OptimizedFSRFramePacing {
      * Records frame pacing stats and updates smart fallback.
      */
     public void recordFramePacingStatsAndFallback(boolean frameGenerationEnabled, boolean zeroCopyEnabled) {
-        if (framePacingController == null) return;
-
-        long frameEndTime = System.nanoTime();
-        double actualFrameTimeMs = (frameEndTime - lastFrameStartTime) / 1_000_000.0;
-
-        double baselineRenderMs = Math.min(actualFrameTimeMs, 4.0);
-        double inferenceMs = Math.max(0, actualFrameTimeMs - baselineRenderMs);
-
-        framePacingController.recordInferenceTime(inferenceMs);
-
-        // Record FPS sample
-        try {
-            float fps = (actualFrameTimeMs > 0) ? (float) (1000.0 / actualFrameTimeMs) : 0.0f;
-            boolean withFSR3 = frameGenerationEnabled || zeroCopyEnabled;
-            FSR3ValidationSystem.getInstance().recordFPSSample(fps, withFSR3);
-        } catch (Exception e) {
-            FSR3Logger.debug("Failed to record FPS sample: {}", e.getMessage());
+        recordMeasuredFramePacing(frameGenerationEnabled, zeroCopyEnabled);
+        if (lastWorkTimeNs > 0) {
+            updateSmartFallbackPerformance(lastWorkTimeNs / 1_000_000.0);
         }
-
-        // Record frame timing to pacing analyzer
-        try {
-            FramePacingAnalyzer.FrameRecord record = new FramePacingAnalyzer.FrameRecord();
-            record.startTimeNs = lastFrameStartTime;
-            record.totalFrameTimeNs = (long) (actualFrameTimeMs * 1_000_000);
-            record.renderTimeNs = (long) (baselineRenderMs * 1_000_000);
-            record.fsrInferenceNs = (long) (inferenceMs * 1_000_000);
-            record.presentTimeNs = 0;
-            framePacingController.getAnalyzer().recordFrame(record);
-        } catch (Exception e) {
-            FSR3Logger.debug("Failed to record frame pacing data: {}", e.getMessage());
-        }
-
-        // Smart fallback
-        updateSmartFallbackPerformance(actualFrameTimeMs);
     }
 
     // =========================================================================
@@ -326,7 +346,7 @@ public class OptimizedFSRFramePacing {
      * Processes completed frames from the pending queue, blitting them to screen.
      * Returns the number of frames processed.
      */
-    public int processCompletedFrames(OptimizedFSRConfig config, Runnable blitToScreen) {
+    public int processCompletedFrames(OptimizedFSRConfig config, java.util.function.BooleanSupplier blitToScreen) {
         int processed = 0;
         while (!pendingFrames.isEmpty()) {
             PendingFrame frame = pendingFrames.peek();
@@ -341,14 +361,16 @@ public class OptimizedFSRFramePacing {
                                 GLInteropConstants.GL_LAYOUT_SHADER_READ_ONLY_EXT);
                     }
 
-                    blitToScreen.run();
-                    frame.blitted.set(true);
-
-                    pendingFrames.poll();
-                    lastCompletedFrame.set(frame);
-
-                    recordAsyncFrameCompletion(frame,
-                            config.isFrameGenerationEnabled(), config.isZeroCopyEnabled());
+                    if (!blitToScreen.getAsBoolean()) {
+                        FSR3Logger.warn("Dropping frame {} because its output blit failed", frame.frameId);
+                        pendingFrames.poll();
+                    } else {
+                        frame.blitted.set(true);
+                        pendingFrames.poll();
+                        lastCompletedFrame.set(frame);
+                        recordAsyncFrameCompletion(frame,
+                                config.isFrameGenerationEnabled(), config.isZeroCopyEnabled());
+                    }
                 } catch (Exception e) {
                     FSR3Logger.error("Error processing frame: {}", e.getMessage(), e);
                     pendingFrames.poll();
@@ -381,6 +403,10 @@ public class OptimizedFSRFramePacing {
         lastCompletedFrame.set(null);
         lastFrameTime = 0;
         lastFrameStartTime = 0;
+        previousFrameHeadTimeNs = 0;
+        lastWorkTimeNs = 0;
+        lastDispatchWorkTimeNs = 0;
+        lastWaitTimeNs = 0;
         avgFrameTime = 0.0f;
         framesProcessed = 0;
     }

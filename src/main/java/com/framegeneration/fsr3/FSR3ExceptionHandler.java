@@ -358,7 +358,7 @@ public class FSR3ExceptionHandler implements Thread.UncaughtExceptionHandler {
         if (errorClass.contains("UnsatisfiedLinkError")) {
             message.append("❌ Native library failed to load\n\n");
             message.append("Possible causes:\n");
-            message.append("  • Missing fsr3_vulkanmod.dll file\n");
+            message.append("  • Missing fsr_native.dll file\n");
             message.append("  • Visual C++ Redistributable not installed\n");
             message.append("  • GPU does not meet minimum requirements\n\n");
             message.append("Suggested fixes:\n");

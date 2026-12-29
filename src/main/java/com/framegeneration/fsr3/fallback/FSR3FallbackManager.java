@@ -19,7 +19,7 @@ import com.framegeneration.fsr3.FSR3Logger;
  *          {@code SmartFallbackManager}).
  *
  *          <p>Static methods manage the global fallback level state
- *          (FSR4 -> FSR3 -> FSR2 -> FSR1 -> NativeGL).</p>
+ *          (FSR4 -> FSR3 -> FSR1 -> NativeGL).</p>
  *          <p>Instance methods provide frame-time-based auto upgrade/downgrade
  *          of a separate performance level.</p>
  */
@@ -34,8 +34,7 @@ public class FSR3FallbackManager {
     public enum FallbackLevel {
         FSR4("FSR4 (Best)", "Zero-copy + FSR4 AI", 4),
         FSR3("FSR3 (High)", "Zero-copy + FSR3", 3),
-        FSR2("FSR2 (Balanced)", "OpenGL Blit + FSR2", 2),
-        FSR1("FSR1 (Fallback)", "Fallback FSR1", 1),
+        FSR1("FSR1 (Spatial Fallback)", "OpenGL EASU + RCAS (FSR1)", 1),
         NATIVE_GL("Native OpenGL", "Fallback without FSR", 0);
 
         private final String name;
@@ -251,14 +250,6 @@ public class FSR3FallbackManager {
         return fallback(next, reason, errorType);
     }
 
-    public static boolean fallbackToFSR2(String reason) {
-        return fallback(FallbackLevel.FSR2, reason, ErrorType.UNKNOWN_ERROR);
-    }
-
-    public static boolean fallbackToFSR2(String reason, ErrorType errorType) {
-        return fallback(FallbackLevel.FSR2, reason, errorType);
-    }
-
     public static boolean fallbackToFSR1(String reason) {
         return fallback(FallbackLevel.FSR1, reason, ErrorType.UNKNOWN_ERROR);
     }
@@ -310,11 +301,6 @@ public class FSR3FallbackManager {
         return level == FallbackLevel.FSR4 || level == FallbackLevel.FSR3;
     }
 
-    public static boolean supportsFSR2() {
-        FallbackLevel level = currentLevel.get();
-        return level.ordinal() <= FallbackLevel.FSR2.ordinal();
-    }
-
     public static boolean supportsFSR1() {
         FallbackLevel level = currentLevel.get();
         return level.ordinal() <= FallbackLevel.FSR1.ordinal();
@@ -331,7 +317,7 @@ public class FSR3FallbackManager {
 
     public static boolean supportsTemporalProcessing() {
         FallbackLevel level = currentLevel.get();
-        return level.ordinal() <= FallbackLevel.FSR2.ordinal();
+        return level == FallbackLevel.FSR4 || level == FallbackLevel.FSR3;
     }
 
     public static int getCurrentFSRVersion() {
@@ -369,7 +355,6 @@ public class FSR3FallbackManager {
         summary.append("  ：").append(supportsZeroCopy() ? "✅" : "❌").append("\n");
         summary.append("  FSR4：").append(supportsFSR4() ? "✅" : "❌").append("\n");
         summary.append("  FSR3 ：").append(supportsFSR3() ? "✅" : "❌").append("\n");
-        summary.append("  FSR2 ：").append(supportsFSR2() ? "✅" : "❌").append("\n");
         summary.append("  FSR1 ：").append(supportsFSR1() ? "✅" : "❌").append("\n");
         summary.append("  ：").append(supportsFrameGeneration() ? "✅" : "❌").append("\n");
         summary.append("  ：").append(supportsTemporalProcessing() ? "✅" : "❌").append("\n");
@@ -382,17 +367,22 @@ public class FSR3FallbackManager {
      * Resets the static fallback state machine to defaults (FSR3 level).
      */
     public static void reset() {
-        FSR3Logger.warn("[{}]  FSR3 ", LOG_TAG);
-        FSR3Logger.warn("[{}] ，", LOG_TAG);
+        reset(FallbackLevel.FSR3);
+    }
 
-        currentLevel.set(FallbackLevel.FSR3);
+    /** Starts a new render-resource generation at the configured fallback level. */
+    public static void reset(FallbackLevel initialLevel) {
+        FallbackLevel selected = initialLevel != null ? initialLevel : FallbackLevel.FSR3;
+        FSR3Logger.warn("[{}] Resetting fallback state at {}", LOG_TAG, selected.getName());
+
+        currentLevel.set(selected);
         fallbackReason.set("");
         fallbackTime.set(System.currentTimeMillis());
         consecutiveErrorCount.set(0);
         recoveryAttempts.set(0);
 
         synchronized (fallbackHistoryText) {
-            fallbackHistoryText.append("[] ：FSR3 | ：\n");
+            fallbackHistoryText.append("[reset] level=").append(selected.getName()).append('\n');
         }
     }
 
@@ -452,7 +442,7 @@ public class FSR3FallbackManager {
 
     public static FallbackLevel suggestFallbackLevel(Throwable error, ErrorType errorType) {
         if (error == null && errorType == ErrorType.UNKNOWN_ERROR) {
-            return FallbackLevel.FSR2;
+            return FallbackLevel.FSR1;
         }
 
         String errorClass = error != null ? error.getClass().getName() : "";
@@ -493,7 +483,7 @@ public class FSR3FallbackManager {
         if (errorClass.contains("Vulkan") ||
             errorMessage.contains("vulkan") ||
             errorMessage.contains("vk")) {
-            return FallbackLevel.FSR2;
+            return FallbackLevel.FSR1;
         }
 
         if (errorMessage.contains("memory") ||
@@ -507,7 +497,7 @@ public class FSR3FallbackManager {
             return FallbackLevel.FSR1;
         }
 
-        return FallbackLevel.FSR2;
+        return FallbackLevel.FSR1;
     }
 
     public static FallbackLevel suggestFallbackLevelForVulkanResult(int vkResult) {
@@ -523,8 +513,8 @@ public class FSR3FallbackManager {
             FSR3Logger.error("[{}] ， FSR1", LOG_TAG);
             return FallbackLevel.FSR1;
         } else if (vkResult == VK_ERROR_SURFACE_LOST_KHR) {
-            FSR3Logger.error("[{}] Surface ， FSR2", LOG_TAG);
-            return FallbackLevel.FSR2;
+            FSR3Logger.error("[{}] Surface ， FSR1", LOG_TAG);
+            return FallbackLevel.FSR1;
         } else if (vkResult == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
             FSR3Logger.warn("[{}] ，", LOG_TAG);
             return null;

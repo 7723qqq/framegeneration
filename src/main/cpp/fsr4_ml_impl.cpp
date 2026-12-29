@@ -25,6 +25,9 @@
 #include "fsr3_native_interface.h"
 #include "fsr3_globals.h"
 #include "fsr3_vulkan_utils.h"
+#include "fsr4/fsr4_context.h"
+#include "fsr4/fsr4_vulkan_backend.h"
+#include "fsr4/fsr4_dispatch.h"
 #include <vulkan/vulkan.h>
 #include <cmath>
 #include <cstring>
@@ -143,6 +146,9 @@ struct FSR4ContextInternal {
     void* gpuPipelineLayout;
     void* gpuConfigDescSet;
     void* gpuWeightsDescSet;
+
+    fsr4::vulkan::VulkanBackendImpl* integratedBackend;
+    fsr4::FSR4Context* integratedContext;
 };
 
 static std::map<void*, FSR4ContextInternal*> g_fsr4Contexts;
@@ -154,20 +160,6 @@ static FSR4ContextInternal* GetFSR4Context(void* context) {
         return it->second;
     }
     return static_cast<FSR4ContextInternal*>(context);
-}
-
-static float HaltonSequence(int index, int base) {
-    float result = 0.0f;
-    float f = 1.0f / base;
-    int i = index;
-
-    while (i > 0) {
-        result += f * (i % base);
-        i = (int)(i / base);
-        f = f / base;
-    }
-
-    return result;
 }
 
 static inline uint32_t __rotr(uint32_t value, unsigned int count) {
@@ -326,25 +318,6 @@ static void Conv2D(const float* input, float* output,
     }
 }
 
-static void BatchNorm(float* data, uint32_t width, uint32_t height, uint32_t channels,
-                      const std::vector<float>& gamma,
-                      const std::vector<float>& beta,
-                      const std::vector<float>& mean,
-                      const std::vector<float>& variance,
-                      float epsilon = 1e-5f) {
-    for (uint32_t c = 0; c < channels; c++) {
-        float invStd = 1.0f / sqrtf(variance[c] + epsilon);
-
-        for (uint32_t y = 0; y < height; y++) {
-            for (uint32_t x = 0; x < width; x++) {
-                uint32_t idx = (y * width + x) * channels + c;
-                float normalized = (data[idx] - mean[c]) * invStd;
-                data[idx] = normalized * gamma[c] + beta[c];
-            }
-        }
-    }
-}
-
 static void ResidualAdd(const float* input, float* output,
                         uint32_t width, uint32_t height, uint32_t channels) {
     uint32_t size = width * height * channels;
@@ -389,21 +362,6 @@ static void NeuralNetworkInference(const float* input, float* output,
     Conv2D(temp1.data(), output, denseWeights, denseBias,
            FSR4_MODEL_HIDDEN_SIZE, FSR4_MODEL_OUTPUT_CHANNELS,
            3, 1, 1, width, height);
-}
-
-static float CubicWeight(float x, float B, float C) {
-    float ax = std::abs(x);
-    if (ax < 1.0f) {
-        return ((12.0f - 9.0f * B - 6.0f * C) * ax * ax * ax +
-                (-18.0f + 12.0f * B + 6.0f * C) * ax * ax +
-                (6.0f - 2.0f * B)) / 6.0f;
-    } else if (ax < 2.0f) {
-        return ((-B - 6.0f * C) * ax * ax * ax +
-                (6.0f * B + 30.0f * C) * ax * ax +
-                (-12.0f * B - 48.0f * C) * ax +
-                (8.0f * B + 24.0f * C)) / 6.0f;
-    }
-    return 0.0f;
 }
 
 static inline float Lanczos2Kernel(float x) {
@@ -468,67 +426,6 @@ static void Lanczos2Upsample(const float* input, float* output,
                     }
                 }
 
-                output[outIdx + c] = sum;
-            }
-        }
-    }
-}
-
-static void BicubicUpsample(const float* input, float* output,
-                            uint32_t inW, uint32_t inH,
-                            uint32_t outW, uint32_t outH) {
-    float scaleX = (float)(inW - 1) / (outW - 1);
-    float scaleY = (float)(inH - 1) / (outH - 1);
-    
-    float B = 0.0f;
-    float C = 0.5f;
-
-    for (uint32_t y = 0; y < outH; y++) {
-        for (uint32_t x = 0; x < outW; x++) {
-            float srcX = x * scaleX;
-            float srcY = y * scaleY;
-            
-            int baseX = (int)std::floor(srcX);
-            int baseY = (int)std::floor(srcY);
-            
-            float fracX = srcX - baseX;
-            float fracY = srcY - baseY;
-            
-            float weightsX[4], weightsY[4];
-            for (int i = 0; i < 4; i++) {
-                weightsX[i] = CubicWeight(fracX + (1 - i), B, C);
-                weightsY[i] = CubicWeight(fracY + (1 - i), B, C);
-            }
-            
-            float sumWeights = 0.0f;
-            for (int i = 0; i < 4; i++) {
-                for (int j = 0; j < 4; j++) {
-                    sumWeights += weightsX[i] * weightsY[j];
-                }
-            }
-            if (sumWeights > 0.0f) {
-                for (int i = 0; i < 4; i++) {
-                    weightsX[i] /= sumWeights;
-                }
-            }
-            
-            uint32_t outIdx = (y * outW + x) * 4;
-            
-            for (int c = 0; c < 4; c++) {
-                float sum = 0.0f;
-                
-                for (int j = 0; j < 4; j++) {
-                    int sampleY = std::max(0, std::min((int)inH - 1, baseY + j - 1));
-                    
-                    for (int i = 0; i < 4; i++) {
-                        int sampleX = std::max(0, std::min((int)inW - 1, baseX + i - 1));
-                        
-                        float weight = weightsX[i] * weightsY[j];
-                        float value = input[(sampleY * inW + sampleX) * 4 + c];
-                        sum += weight * value;
-                    }
-                }
-                
                 output[outIdx + c] = sum;
             }
         }
@@ -1398,6 +1295,43 @@ FSR4ErrorCode FSR4_CreateContext(const FSR4InitParams* params, void** outContext
         } else {
             LOG_WARN("FSR4 GPU shader not found, GPU fallback unavailable");
         }
+
+        auto& deviceManager = fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager();
+        ctx->integratedBackend = new fsr4::vulkan::VulkanBackendImpl();
+        bool integratedReady = deviceManager.getDevice() != VK_NULL_HANDLE
+            && deviceManager.getPhysicalDevice() != VK_NULL_HANDLE
+            && deviceManager.getQueue() != VK_NULL_HANDLE
+            && deviceManager.getCommandPool() != VK_NULL_HANDLE
+            && ctx->integratedBackend->initializeRaw(
+                deviceManager.getDevice(), deviceManager.getPhysicalDevice(),
+                deviceManager.getQueue(), deviceManager.getQueueFamilyIndex(),
+                deviceManager.getCommandPool());
+        if (integratedReady) {
+            integratedReady = ctx->integratedBackend->loadShaders(
+                    ctx->integratedBackend->useFP8Model, 1)
+                && ctx->integratedBackend->createPipelines()
+                && ctx->integratedBackend->m_mlSrPipeline != VK_NULL_HANDLE;
+        }
+        if (integratedReady) {
+            fsr4::CreateParams integratedParams = {};
+            integratedParams.maxRenderWidth = ctx->renderWidth;
+            integratedParams.maxRenderHeight = ctx->renderHeight;
+            integratedParams.displayWidth = ctx->outputWidth;
+            integratedParams.displayHeight = ctx->outputHeight;
+            integratedParams.vkDevice = deviceManager.getDevice();
+            integratedParams.vkPhysicalDevice = deviceManager.getPhysicalDevice();
+            integratedParams.vkQueue = deviceManager.getQueue();
+            integratedParams.vkQueueFamilyIndex = deviceManager.getQueueFamilyIndex();
+            integratedParams.vkCommandPool = deviceManager.getCommandPool();
+            integratedParams.vkBackend = ctx->integratedBackend;
+            ctx->integratedContext = fsr4::FSR4Factory::createContext(integratedParams);
+            integratedReady = ctx->integratedContext != nullptr;
+        }
+        if (!integratedReady) {
+            LOG_ERROR("Integrated FSR4 Vulkan context initialization failed");
+            FSR4_Destroy(ctx);
+            return FSR4_ERROR_VULKAN;
+        }
     }
 
     const float gaussianKernel[9] = {
@@ -1475,6 +1409,16 @@ void FSR4_Destroy(void* context) {
     FSR4ContextInternal* ctx = GetFSR4Context(context);
     if (ctx) {
         LOG_INFO("Destroying FSR4 context");
+
+        if (ctx->integratedContext != nullptr) {
+            fsr4::FSR4Factory::destroyContext(ctx->integratedContext);
+            ctx->integratedContext = nullptr;
+        }
+        if (ctx->integratedBackend != nullptr) {
+            ctx->integratedBackend->shutdown();
+            delete ctx->integratedBackend;
+            ctx->integratedBackend = nullptr;
+        }
         
         if (ctx->vkDevice && ctx->timestampQueryPool != VK_NULL_HANDLE) {
             vkDestroyQueryPool(static_cast<VkDevice>(ctx->vkDevice), ctx->timestampQueryPool, nullptr);
@@ -1830,6 +1774,86 @@ FSR4ErrorCode FSR4_Dispatch(void* context, const FSR4DispatchParams* params) {
 
     auto startTime = std::chrono::high_resolution_clock::now();
 
+    if (ctx->integratedContext != nullptr) {
+        if (params->commandBuffer == nullptr || params->depthTexture == nullptr
+                || params->motionTexture == nullptr || params->reactiveMaskTexture == nullptr
+                || params->transparencyMaskTexture == nullptr
+                || params->motionVectorScaleX == 0.0f || params->motionVectorScaleY == 0.0f
+                || params->deltaTime < 0.0f || params->cameraNear <= 0.0f
+                || !(params->cameraFar > params->cameraNear)
+                || params->cameraFovVerticalRadians <= 0.0f
+                || params->cameraFovVerticalRadians >= 3.14159265358979323846f) {
+            LOG_ERROR("FSR4_Dispatch: incomplete integrated frame description");
+            return FSR4_ERROR_INVALID_ARGUMENT;
+        }
+        const float* transform[] = {
+            params->cameraPosition, params->cameraUp, params->cameraRight, params->cameraForward
+        };
+        for (const float* vector : transform) {
+            for (int i = 0; i < 3; ++i) {
+                if (!std::isfinite(vector[i])) {
+                    LOG_ERROR("FSR4_Dispatch: non-finite camera transform");
+                    return FSR4_ERROR_INVALID_ARGUMENT;
+                }
+            }
+        }
+
+        fsr4::DispatchParams integrated = {};
+        integrated.vkCommandBuffer = static_cast<VkCommandBuffer>(params->commandBuffer);
+        integrated.vkColorImage = static_cast<VkImage>(params->colorTexture);
+        integrated.vkDepthImage = static_cast<VkImage>(params->depthTexture);
+        integrated.vkMotionVectorImage = static_cast<VkImage>(params->motionTexture);
+        integrated.vkExposureImage = static_cast<VkImage>(params->exposureTexture);
+        integrated.vkReactiveMaskImage = static_cast<VkImage>(params->reactiveMaskTexture);
+        integrated.vkTransparencyMaskImage = static_cast<VkImage>(params->transparencyMaskTexture);
+        integrated.vkOutputImage = static_cast<VkImage>(params->outputTexture);
+        integrated.jitterX = params->jitterX;
+        integrated.jitterY = params->jitterY;
+        integrated.motionVectorScaleX = params->motionVectorScaleX;
+        integrated.motionVectorScaleY = params->motionVectorScaleY;
+        integrated.renderWidth = ctx->renderWidth;
+        integrated.renderHeight = ctx->renderHeight;
+        integrated.enableSharpening = ctx->sharpness > 0.0f;
+        integrated.sharpness = ctx->sharpness;
+        integrated.frameTimeDelta = params->deltaTime;
+        integrated.preExposure = params->preExposure > 0.0f ? params->preExposure
+            : (params->exposureValue > 0.0f ? params->exposureValue : 1.0f);
+        integrated.reset = params->reset != 0;
+        integrated.cameraNear = params->cameraNear;
+        integrated.cameraFar = params->cameraFar;
+        integrated.cameraFovVertical = params->cameraFovVerticalRadians;
+        integrated.viewSpaceToMetersFactor = params->viewSpaceToMetersFactor != 0.0f
+            ? params->viewSpaceToMetersFactor : 1.0f;
+        integrated.frameIndex = static_cast<uint32_t>(params->frameIndex);
+        integrated.flags = static_cast<fsr4::Flags>(params->flags);
+        memcpy(integrated.cameraPosition, params->cameraPosition, sizeof(integrated.cameraPosition));
+        memcpy(integrated.cameraUp, params->cameraUp, sizeof(integrated.cameraUp));
+        memcpy(integrated.cameraRight, params->cameraRight, sizeof(integrated.cameraRight));
+        memcpy(integrated.cameraForward, params->cameraForward, sizeof(integrated.cameraForward));
+
+        if (!ctx->integratedContext->dispatch(integrated)) {
+            LOG_ERROR("Integrated FSR4 Vulkan dispatch failed");
+            return FSR4_ERROR_VULKAN;
+        }
+        if (params->reset != 0) {
+            FSR4_ResetHistory(context);
+        }
+        float elapsedMs = std::chrono::duration<float, std::milli>(
+            std::chrono::high_resolution_clock::now() - startTime).count();
+        ctx->inferenceCount++;
+        ctx->totalInferenceTime += elapsedMs;
+        ctx->averageInferenceTime = ctx->totalInferenceTime / ctx->inferenceCount;
+        ctx->minInferenceTime = (std::min)(ctx->minInferenceTime, elapsedMs);
+        ctx->maxInferenceTime = (std::max)(ctx->maxInferenceTime, elapsedMs);
+        ctx->totalFrames++;
+        return FSR4_OK;
+    }
+
+    if (ctx->vkDevice != nullptr) {
+        LOG_ERROR("FSR4_Dispatch: integrated Vulkan context is unavailable; refusing raw VkImage memory access");
+        return FSR4_ERROR_UNSUPPORTED;
+    }
+
     LOG_DEBUG("FSR4 dispatch: %dx%d -> %dx%d",
               ctx->renderWidth, ctx->renderHeight,
               ctx->outputWidth, ctx->outputHeight);
@@ -1994,6 +2018,10 @@ FSR4ErrorCode FSR4_ResetHistory(void* context) {
     ctx->averageInferenceTime = 0;
     ctx->cacheHits = 0;
     ctx->cacheMisses = 0;
+
+    if (ctx->integratedBackend != nullptr && ctx->integratedBackend->dispatcher != nullptr) {
+        ctx->integratedBackend->dispatcher->resetHistory();
+    }
 
     LOG_INFO("History frames reset");
 
@@ -2751,6 +2779,7 @@ FSR3Result FSR4_SetModelPath(FSR3Context context, const char* modelPath) {
     return FSR3_ERROR_INTERNAL;
 }
 
+#if !defined(_WIN32)
 static bool validateUrl(const char* url) {
     if (!url) return false;
     
@@ -2790,62 +2819,10 @@ static bool validateFilePath(const char* path) {
     
     return true;
 }
+#endif  // !defined(_WIN32)
 
-#ifdef _WIN32
+#if defined(__linux__)
 
-static int execute_curl(const char* outputPath, const char* modelUrl) {
-    if (!validateUrl(modelUrl) || !validateFilePath(outputPath)) {
-        LOG_ERROR("execute_curl: validation failed");
-        return -1;
-    }
-    
-    HINTERNET hInternet = InternetOpenA("FSR4-Model-Downloader/1.0",
-                                        INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
-    if (!hInternet) {
-        LOG_ERROR("execute_curl: InternetOpenA failed");
-        return -1;
-    }
-    
-    HINTERNET hUrl = InternetOpenUrlA(hInternet, modelUrl, NULL, 0,
-                                      INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE, 0);
-    if (!hUrl) {
-        LOG_ERROR("execute_curl: InternetOpenUrlA failed for %s", modelUrl);
-        InternetCloseHandle(hInternet);
-        return -1;
-    }
-    
-    FILE* file = fopen(outputPath, "wb");
-    if (!file) {
-        LOG_ERROR("execute_curl: failed to open output file: %s", outputPath);
-        InternetCloseHandle(hUrl);
-        InternetCloseHandle(hInternet);
-        return -1;
-    }
-    
-    BYTE buffer[8192];
-    DWORD bytesRead;
-    BOOL success = TRUE;
-    
-    while (InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
-        if (fwrite(buffer, 1, bytesRead, file) != bytesRead) {
-            LOG_ERROR("execute_curl: failed to write to file");
-            success = FALSE;
-            break;
-        }
-    }
-    
-    fclose(file);
-    InternetCloseHandle(hUrl);
-    InternetCloseHandle(hInternet);
-    
-    if (!success) {
-        remove(outputPath);
-        return -1;
-    }
-    
-    return 0;
-}
-#elif defined(__linux__)
 #include <cstdlib>
 #include <signal.h>
 #include <sys/wait.h>
@@ -2891,7 +2868,7 @@ static int execute_curl(const char* outputPath, const char* modelUrl) {
     
     return -1;
 }
-#else
+#elif !defined(_WIN32)
 static int execute_curl(const char* outputPath, const char* modelUrl) {
     if (!validateUrl(modelUrl) || !validateFilePath(outputPath)) {
         LOG_ERROR("execute_curl: validation failed");

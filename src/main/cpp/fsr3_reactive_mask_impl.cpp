@@ -45,22 +45,6 @@ static struct {
     bool autoDetectTransparency = true;
 } g_reactiveMaskState;
 
-static uint32_t FindMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) {
-    auto& deviceManager = fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager();
-    VkPhysicalDeviceMemoryProperties memProperties;
-    vkGetPhysicalDeviceMemoryProperties(deviceManager.getPhysicalDevice(), &memProperties);
-
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-        if ((typeFilter & (1 << i)) &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-
-    return UINT32_MAX;
-}
-
-
 extern "C" JNIEXPORT void JNICALL
 Java_com_framegeneration_fsr3_FSR3Native_markReactive_region(
     JNIEnv* env,

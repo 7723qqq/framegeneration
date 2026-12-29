@@ -175,6 +175,21 @@ public class OptimizedFSRFramePacingTest {
     // ========================================================================
 
     @Test
+    @DisplayName("Failed output blit is dropped without completion accounting")
+    void testFailedOutputBlitIsNotRecordedAsCompleted() {
+        PendingFrame frame = new PendingFrame(1, 0f, 0f, 0f, 0.016f, 0L, 0L, 0, 0, 0L);
+        frame.completed.set(true);
+        pacing.offerPendingFrame(frame);
+
+        int processed = pacing.processCompletedFrames(new OptimizedFSRConfig(), () -> false);
+
+        assertEquals(1, processed, "The failed frame must be consumed rather than left stuck in the queue");
+        assertFalse(frame.blitted.get(), "A failed output blit must not be marked as blitted");
+        assertEquals(0, pacing.getFramesProcessed(), "A failed output blit must not increment success statistics");
+        assertTrue(pacing.isPendingFramesEmpty(), "The failed frame must leave the pending queue");
+    }
+
+    @Test
     @DisplayName("Default state: pending frames queue is empty")
     void testDefaultPendingFramesEmpty() {
         assertTrue(pacing.isPendingFramesEmpty(),
@@ -308,5 +323,29 @@ public class OptimizedFSRFramePacingTest {
         // The method should not throw regardless
         assertDoesNotThrow(() -> pacing.applyFramePacingWait(),
             "applyFramePacingWait should not throw with zero start time");
+    }
+
+    @Test
+    @DisplayName("frame delta measures adjacent render HEAD timestamps")
+    void testAdjacentHeadFrameInterval() {
+        pacing.recordFrameHead(1_000_000_000L);
+        assertEquals(0L, pacing.getLastFrameTime());
+        pacing.recordFrameHead(1_016_000_000L);
+        assertEquals(16_000_000L, pacing.getLastFrameTime());
+        assertEquals(16.0f, pacing.getLastFrameDeltaMs(), 1e-6f);
+    }
+
+    @Test
+    @DisplayName("CPU dispatch work and intentional pacing wait remain separate")
+    void testWorkAndWaitAccounting() {
+        pacing.recordFrameHead(1_000_000_000L);
+        pacing.recordDispatchWork(3_000_000L);
+        pacing.recordWorkCompleted(1_010_000_000L);
+        pacing.recordPacingWait(2_000_000L);
+
+        assertEquals(10_000_000L, pacing.getLastWorkTimeNs());
+        assertEquals(3_000_000L, pacing.getLastDispatchWorkTimeNs());
+        assertEquals(2_000_000L, pacing.getLastWaitTimeNs());
+        assertEquals(7_000_000L, pacing.getLastOtherWorkTimeNs());
     }
 }

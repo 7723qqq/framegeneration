@@ -15,6 +15,7 @@ import com.framegeneration.config.FSR3Config;
 import com.framegeneration.config.FSR3Constants;
 import com.framegeneration.fsr3.backend.VulkanBackend;
 import com.framegeneration.gpu.GPUProfileManager;
+import com.mojang.blaze3d.systems.RenderSystem;
 
 /**
  * Singleton manager for FSR3 upscaling and frame generation lifecycle.
@@ -24,9 +25,10 @@ import com.framegeneration.gpu.GPUProfileManager;
  * resolution, quality presets, sharpness, frame generation toggles, and performance
  * statistics (FPS, frame time).</p>
  *
- * <p>Initialization runs on a dedicated daemon thread with configurable timeout to
- * avoid blocking the main game loop. Partial initialization failures are cleaned up
- * automatically.</p>
+ * <p>The render thread owns initialization. Vulkan backend probing may complete on a
+ * daemon worker, but the render thread polls its generation-tagged result without joining
+ * and always creates the FSR3 context on the render thread. Stale worker results are
+ * claimed exactly once and cleaned up by the worker or the cancelling render thread.</p>
  *
  * @since 1.0.0
  * @author FrameGeneration Team
@@ -54,7 +56,23 @@ public class FSR3Manager {
 
     private static final int INIT_THREAD_STACK_SIZE = 2 * 1024 * 1024;
     private static final long INIT_THREAD_TIMEOUT_MS = 30000;
-    private static final long CLEANUP_JOIN_TIMEOUT_MS = 5000L;
+
+    private static final class VulkanInitialization {
+        private final long generation;
+        private final AtomicBoolean claimed = new AtomicBoolean(false);
+        private volatile long[] handles;
+        private volatile Throwable error;
+        private volatile boolean ready;
+        private volatile boolean finished;
+
+        private VulkanInitialization(long generation) {
+            this.generation = generation;
+        }
+    }
+
+    private final AtomicLong initializationGeneration = new AtomicLong(0);
+    private final AtomicReference<VulkanInitialization> pendingInitialization = new AtomicReference<>();
+    private volatile long initializationStartedAtNs;
 
     private volatile boolean enabled = false;
     private volatile boolean initialized = false;
@@ -127,143 +145,82 @@ public class FSR3Manager {
     }
 
     public boolean initialize(int renderW, int renderH, int displayW, int displayH) {
-        // Only synchronize the early-return check and state handover.
-        // Thread joins and JNI calls happen outside the lock to avoid blocking.
-        synchronized (LOCK) {
-            if (initialized) {
-                LOGGER.debug("FSR3Manager already initialized, skipping");
-                return true;
-            }
-            // Allow reinitialization after a previous shutdown
-            shutdownCompleted.set(false);
+        if (!RenderSystem.isOnRenderThread()) {
+            LOGGER.error("FSR3 initialization requires the render thread");
+            return false;
+        }
+        if (initialized) {
+            return true;
         }
 
+        shutdownCompleted.set(false);
         this.renderWidth = clampValue(renderW, MIN_RENDER_WIDTH, MAX_RENDER_WIDTH);
         this.renderHeight = clampValue(renderH, MIN_RENDER_HEIGHT, MAX_RENDER_HEIGHT);
         this.displayWidth = clampValue(displayW, MIN_RENDER_WIDTH, MAX_RENDER_WIDTH);
         this.displayHeight = clampValue(displayH, MIN_RENDER_HEIGHT, MAX_RENDER_HEIGHT);
 
-        boolean vulkanInitialized = false;
+        VulkanInitialization initialization = pendingInitialization.get();
+        if (initialization == null) {
+            startVulkanInitialization();
+            return false;
+        }
+
+        if (initialization.generation != initializationGeneration.get()) {
+            if (initialization.finished) {
+                pendingInitialization.compareAndSet(initialization, null);
+            }
+            return false;
+        }
+
+        if (!initialization.ready) {
+            long elapsedMs = (System.nanoTime() - initializationStartedAtNs) / 1_000_000L;
+            if (elapsedMs > INIT_THREAD_TIMEOUT_MS) {
+                synchronized (initialization) {
+                    if (!initialization.ready
+                            && initialization.generation == initializationGeneration.get()) {
+                        initializationGeneration.incrementAndGet();
+                        LOGGER.error("Vulkan backend initialization timed out; late results will be discarded and cleaned by their worker");
+                    }
+                }
+            }
+            return false;
+        }
+
+        if (initialization.error != null) {
+            if (initialization.finished) {
+                pendingInitialization.compareAndSet(initialization, null);
+            }
+            return false;
+        }
+
+        long[] handles = initialization.handles;
+        if (handles == null || handles.length < 3 || handles[0] == 0 || handles[1] == 0 || handles[2] == 0) {
+            LOGGER.error("Vulkan worker published an invalid handle set");
+            if (initialization.claimed.compareAndSet(false, true)) {
+                cleanupWorkerInitialization(initialization);
+            }
+            pendingInitialization.compareAndSet(initialization, null);
+            return false;
+        }
+
+        if (!initialization.claimed.compareAndSet(false, true)) {
+            if (initialization.finished) {
+                pendingInitialization.compareAndSet(initialization, null);
+            }
+            return false;
+        }
+
+        pendingInitialization.compareAndSet(initialization, null);
+        this.vkInstance = handles[0];
+        this.vkPhysicalDevice = handles[1];
+        this.vkDevice = handles[2];
+        LOGGER.info("Vulkan backend initialized: instance={}, physicalDevice={}, device={}",
+            vkInstance, vkPhysicalDevice, vkDevice);
+
         boolean contextCreated = false;
         try {
-            LOGGER.info("Initializing FSR3 with Vulkan backend...");
-            LOGGER.info("Render: {}x{}, Display: {}x{}", renderWidth, renderHeight, displayWidth, displayHeight);
-
-            AtomicReference<long[]> handlesRef = new AtomicReference<>(null);
-            AtomicReference<Throwable> errorRef = new AtomicReference<>(null);
-
-            Thread initThread = new Thread(null, () -> {
-                try {
-                    boolean ok = VulkanBackend.initialize();
-                    if (ok) {
-                        handlesRef.set(new long[]{
-                            VulkanBackend.getInstance(),
-                            VulkanBackend.getPhysicalDevice(),
-                            VulkanBackend.getDevice()
-                        });
-                    } else {
-                        LOGGER.error("VulkanBackend.initialize() failed: {}", VulkanBackend.getLastError());
-                    }
-                } catch (UnsatisfiedLinkError e) {
-                    LOGGER.error("Vulkan native library error: {}", e.getMessage());
-                    errorRef.set(e);
-                } catch (Exception e) {
-                    LOGGER.error("Vulkan backend init failed: {}", e.getMessage());
-                    errorRef.set(e);
-                } catch (Throwable t) {
-                    LOGGER.error("Vulkan backend init fatal error: {}", t.getMessage());
-                    errorRef.set(new RuntimeException("Fatal Vulkan init error", t));
-                }
-            }, "FSR3-VulkanInit", INIT_THREAD_STACK_SIZE);
-            initThread.setDaemon(true);
-
-            initThread.start();
-            try {
-                initThread.join(INIT_THREAD_TIMEOUT_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                initThread.interrupt();
-                LOGGER.error("Vulkan backend initialization thread interrupted");
-                try { initThread.join(CLEANUP_JOIN_TIMEOUT_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                cleanupBackendAfterInterrupt();
-                return false;
-            }
-
-            if (initThread.isAlive()) {
-                LOGGER.error("Vulkan backend initialization timed out after {} seconds", INIT_THREAD_TIMEOUT_MS / 1000);
-                initThread.interrupt();
-                try { initThread.join(CLEANUP_JOIN_TIMEOUT_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                cleanupBackendAfterInterrupt();
-                return false;
-            }
-
-            if (errorRef.get() != null) {
-                LOGGER.error("Vulkan backend initialization failed: {}", errorRef.get().getMessage());
-                return false;
-            }
-
-            long[] vulkanHandles = handlesRef.get();
-            if (vulkanHandles == null || vulkanHandles.length < 2) {
-                LOGGER.error("Failed to initialize Vulkan backend: handles={}",
-                    vulkanHandles != null ? "length=" + vulkanHandles.length : "null");
-                return false;
-            }
-            if (vulkanHandles[0] == 0 || vulkanHandles[1] == 0) {
-                LOGGER.error("Invalid Vulkan handles: instance={}, physicalDevice={}",
-                    vulkanHandles[0], vulkanHandles[1]);
-                return false;
-            }
-            this.vkInstance = vulkanHandles[0];
-            this.vkPhysicalDevice = vulkanHandles[1];
-            this.vkDevice = vulkanHandles.length >= 3 ? vulkanHandles[2] : 0;
-            vulkanInitialized = true;
-            LOGGER.info("Vulkan backend initialized: instance={}, physicalDevice={}, device={}",
-                vkInstance, vkPhysicalDevice, vkDevice);
-
-            AtomicLong contextRef = new AtomicLong(0);
-            AtomicReference<Throwable> ctxErrorRef = new AtomicReference<>(null);
-
-            Thread ctxThread = new Thread(null, () -> {
-                try {
-                    long ctx = createNativeContext(vkInstance, vkPhysicalDevice, vkDevice);
-                    contextRef.set(ctx);
-                } catch (UnsatisfiedLinkError e) {
-                    LOGGER.error("FSR3 native library error: {}", e.getMessage());
-                    ctxErrorRef.set(e);
-                } catch (Exception e) {
-                    LOGGER.error("FSR3 context creation failed: {}", e.getMessage());
-                    ctxErrorRef.set(e);
-                } catch (Throwable t) {
-                    LOGGER.error("FSR3 context creation fatal error: {}", t.getMessage());
-                    ctxErrorRef.set(new RuntimeException("Fatal FSR3 context error", t));
-                }
-            }, "FSR3-ContextInit", INIT_THREAD_STACK_SIZE);
-            ctxThread.setDaemon(true);
-
-            ctxThread.start();
-            try {
-                ctxThread.join(INIT_THREAD_TIMEOUT_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                ctxThread.interrupt();
-                LOGGER.error("FSR3 context creation thread interrupted");
-                try { ctxThread.join(CLEANUP_JOIN_TIMEOUT_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                return false;
-            }
-
-            if (ctxThread.isAlive()) {
-                LOGGER.error("FSR3 context creation timed out after {} seconds", INIT_THREAD_TIMEOUT_MS / 1000);
-                ctxThread.interrupt();
-                try { ctxThread.join(CLEANUP_JOIN_TIMEOUT_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                return false;
-            }
-
-            if (ctxErrorRef.get() != null) {
-                LOGGER.error("FSR3 context creation failed: {}", ctxErrorRef.get().getMessage());
-                return false;
-            }
-
-            long context = contextRef.get();
+            // FSR3 context creation must remain on the render thread for GL driver affinity.
+            long context = createNativeContext(vkInstance, vkPhysicalDevice, vkDevice);
             if (context == 0) {
                 LOGGER.error("Failed to create native FSR3 context");
                 return false;
@@ -277,53 +234,125 @@ public class FSR3Manager {
             }
             this.frameCount.set(0);
             this.lastFrameTime.set(System.nanoTime());
-
             LOGGER.info("FSR3 initialized successfully with context: 0x{}", Long.toHexString(fsr3Context));
             return true;
-
-        } catch (Exception e) {
-            LOGGER.error("FSR3 initialization failed: {}", e.getMessage());
+        } catch (Throwable t) {
+            LOGGER.error("FSR3 context initialization failed: {}", t.getMessage(), t);
             return false;
         } finally {
-            if (Thread.currentThread().isInterrupted() || (!initialized && (contextCreated || vulkanInitialized))) {
+            if (!initialized) {
                 cleanupPartialInit(contextCreated);
             }
         }
     }
 
-    private void cleanupPartialInit(boolean contextCreated) {
+    private void startVulkanInitialization() {
+        long generation = initializationGeneration.incrementAndGet();
+        VulkanInitialization initialization = new VulkanInitialization(generation);
+        initializationStartedAtNs = System.nanoTime();
+        pendingInitialization.set(initialization);
+        LOGGER.info("Starting asynchronous Vulkan probe for FSR3 generation {}", generation);
+
+        Thread initThread = new Thread(null, () -> {
+            try {
+                if (!VulkanBackend.initialize()) {
+                    throw new IllegalStateException("VulkanBackend.initialize() failed: " + VulkanBackend.getLastError());
+                }
+                long[] handles = {
+                    VulkanBackend.getInstance(), VulkanBackend.getPhysicalDevice(), VulkanBackend.getDevice()
+                };
+                if (handles[0] == 0 || handles[1] == 0 || handles[2] == 0) {
+                    throw new IllegalStateException("Vulkan backend returned incomplete handles");
+                }
+                initialization.handles = handles;
+            } catch (Throwable t) {
+                initialization.error = t;
+                LOGGER.error("Vulkan backend initialization failed: {}", t.getMessage());
+            } finally {
+                boolean cleanup;
+                synchronized (initialization) {
+                    initialization.ready = true;
+                    boolean stale = generation != initializationGeneration.get();
+                    cleanup = (stale || initialization.error != null)
+                        && initialization.claimed.compareAndSet(false, true);
+                    if (!cleanup) {
+                        initialization.finished = true;
+                    }
+                }
+                if (cleanup) {
+                    cleanupWorkerInitialization(initialization);
+                    synchronized (initialization) {
+                        initialization.finished = true;
+                    }
+                }
+            }
+        }, "FSR3-VulkanInit", INIT_THREAD_STACK_SIZE);
+        initThread.setDaemon(true);
         try {
-            if (contextCreated && fsr3Context != 0) {
-                FSR3Native.destroyFSR3Context(fsr3Context);
-                fsr3Context = 0;
-            }
-            if (vkDevice != 0) {
-                FSR3Native.cleanupVulkanBackend();
-                vkDevice = 0;
-                vkInstance = 0;
-                vkPhysicalDevice = 0;
-            }
-        } catch (Exception e) {
-            LOGGER.warn("Error cleaning up partial initialization: {}", e.getMessage());
+            initThread.start();
+        } catch (Throwable t) {
+            initialization.error = t;
+            initialization.ready = true;
+            initialization.finished = true;
+            LOGGER.error("Unable to start Vulkan initialization worker: {}", t.getMessage());
         }
     }
 
-    private void cleanupBackendAfterInterrupt() {
+    private void cleanupWorkerInitialization(VulkanInitialization initialization) {
         try {
-            long instance = VulkanBackend.getInstance();
-            if (instance != 0) {
-                long device = VulkanBackend.getDevice();
-                LOGGER.warn("Cleaning up interrupted Vulkan backend (instance=0x{}, device=0x{})",
-                    Long.toHexString(instance), Long.toHexString(device));
+            long device = initialization.handles != null && initialization.handles.length >= 3
+                ? initialization.handles[2] : VulkanBackend.getDevice();
+            if (device != 0 || VulkanBackend.isInitialized()) {
                 VulkanBackend.cleanup(device);
             }
-            initialized = false;
-            fsr3Context = 0;
-            vkDevice = 0;
-            vkInstance = 0;
-            vkPhysicalDevice = 0;
-        } catch (Exception e) {
-            LOGGER.warn("Error cleaning up after backend interrupt: {}", e.getMessage());
+        } catch (Throwable t) {
+            LOGGER.error("Failed to clean Vulkan initialization generation {}: {}",
+                initialization.generation, t.getMessage());
+        }
+    }
+
+    private void cancelPendingInitialization() {
+        VulkanInitialization initialization = pendingInitialization.get();
+        if (initialization == null) {
+            initializationGeneration.incrementAndGet();
+            return;
+        }
+        boolean cleanup = false;
+        synchronized (initialization) {
+            initializationGeneration.incrementAndGet();
+            if (initialization.finished && initialization.ready
+                    && initialization.claimed.compareAndSet(false, true)) {
+                cleanup = true;
+            }
+            if (initialization.finished) {
+                pendingInitialization.compareAndSet(initialization, null);
+            }
+        }
+        if (cleanup) {
+            cleanupWorkerInitialization(initialization);
+        }
+    }
+
+    private void cleanupPartialInit(boolean contextCreated) {
+        long context = fsr3Context;
+        long device = vkDevice;
+        fsr3Context = 0;
+        vkDevice = 0;
+        vkInstance = 0;
+        vkPhysicalDevice = 0;
+        if (contextCreated && context != 0) {
+            try {
+                FSR3Native.destroyFSR3Context(context);
+            } catch (Throwable t) {
+                LOGGER.warn("Error destroying partial FSR3 context: {}", t.getMessage());
+            }
+        }
+        if (device != 0 || VulkanBackend.isInitialized()) {
+            try {
+                VulkanBackend.cleanup(device);
+            } catch (Throwable t) {
+                LOGGER.warn("Error cleaning partial Vulkan backend: {}", t.getMessage());
+            }
         }
     }
 
@@ -374,35 +403,48 @@ public class FSR3Manager {
     }
 
     public void shutdown() {
+        if (!RenderSystem.isOnRenderThread()) {
+            LOGGER.error("FSR3Manager.shutdown() requires the render thread; native cleanup was not attempted");
+            return;
+        }
+        cancelPendingInitialization();
         if (!shutdownCompleted.compareAndSet(false, true)) {
             LOGGER.debug("FSR3Manager.shutdown() already completed, skipping");
             return;
         }
 
-        if (!enabled && !initialized) {
-            return;
-        }
-
         enabled = false;
         initialized = false;
+        long contextToDestroy = fsr3Context;
+        long deviceToCleanup = vkDevice;
+        fsr3Context = 0;
+        vkDevice = 0;
+        vkInstance = 0;
+        vkPhysicalDevice = 0;
 
         try {
-            long contextToDestroy = fsr3Context;
-            long deviceToCleanup = vkDevice;
-            fsr3Context = 0;
-            vkDevice = 0;
-            vkInstance = 0;
-            vkPhysicalDevice = 0;
-
-            if (contextToDestroy != 0) {
+            FSR3Native.nativeCleanupSwapChain();
+        } catch (Throwable t) {
+            LOGGER.warn("Error cleaning swapchain during shutdown: {}", t.getMessage());
+        }
+        if (contextToDestroy != 0) {
+            try {
                 FSR3Native.destroyFSR3Context(contextToDestroy);
+            } catch (Throwable t) {
+                LOGGER.warn("Error destroying FSR3 context during shutdown: {}", t.getMessage());
             }
-            if (deviceToCleanup != 0) {
-                FSR3Native.cleanupVulkanBackend();
+        }
+        if (deviceToCleanup != 0 || VulkanBackend.isInitialized()) {
+            try {
+                VulkanBackend.cleanup(deviceToCleanup);
+            } catch (Throwable t) {
+                LOGGER.warn("Error cleaning Vulkan backend during shutdown: {}", t.getMessage());
             }
+        }
+        try {
             FSR3Native.shutdown();
-        } catch (Exception e) {
-            LOGGER.warn("Error during FSR3 shutdown: {}", e.getMessage());
+        } catch (Throwable t) {
+            LOGGER.warn("Error during native FSR3 shutdown: {}", t.getMessage());
         }
 
         frameCount.set(0);
@@ -428,36 +470,38 @@ public class FSR3Manager {
         return true;
     }
 
-    public static void beginFrameStatic() {
+    public static boolean beginFrameStatic() {
         if (!frameProcessingPhase.compareAndSet(PHASE_IDLE, PHASE_PROCESSING)) {
             LOGGER.debug("beginFrameStatic: frame processing already started, skipping");
-            return;
+            return false;
         }
         try {
             FSR3Manager manager = getInstance();
-            // P0-03: Snapshot state inside lock only, JNI call moved outside the lock
             final long ctxHandle;
             final int rw, rh, dw, dh;
-            final boolean doUpdate;
             synchronized (LOCK) {
                 if (manager == null || !manager.enabled || manager.fsr3Context == 0) {
-                    return;
+                    frameProcessingPhase.set(PHASE_IDLE);
+                    return false;
                 }
                 ctxHandle = manager.fsr3Context;
                 rw = manager.renderWidth;
                 rh = manager.renderHeight;
                 dw = manager.displayWidth;
                 dh = manager.displayHeight;
-                doUpdate = true;
                 manager.frameCount.incrementAndGet();
                 manager.updateFrameTimeStats();
             }
-            // Execute JNI outside lock (may block, no longer blocks other threads waiting on LOCK)
-            if (doUpdate) {
-                FSR3Native.updateFSR3ContextDimensions(ctxHandle, rw, rh, dw, dh);
-            }
+            FSR3Native.updateFSR3ContextDimensions(ctxHandle, rw, rh, dw, dh);
+            FSR3Native.beginFrameTiming();
+            return true;
         } catch (Throwable t) {
+            frameProcessingPhase.set(PHASE_IDLE);
+            try { FSR3Native.endFrameTiming(); } catch (Throwable timingError) {
+                LOGGER.warn("beginFrameStatic() failed to close native timing: {}", timingError.getMessage());
+            }
             LOGGER.error("beginFrameStatic() crashed: {}", t.getMessage(), t);
+            return false;
         }
     }
 
@@ -485,6 +529,18 @@ public class FSR3Manager {
             LOGGER.error("endFrameStatic() crashed: {}", t.getMessage(), t);
         } finally {
             frameProcessingPhase.set(PHASE_IDLE);
+            try { FSR3Native.endFrameTiming(); } catch (Throwable t) {
+                LOGGER.warn("endFrameStatic() failed to close native timing: {}", t.getMessage());
+            }
+        }
+    }
+
+    public static void abortFrameStatic() {
+        frameProcessingPhase.set(PHASE_IDLE);
+        try {
+            FSR3Native.endFrameTiming();
+        } catch (Throwable t) {
+            LOGGER.warn("abortFrameStatic() failed to close native timing: {}", t.getMessage());
         }
     }
 
@@ -526,11 +582,9 @@ public class FSR3Manager {
         return manager.isFrameGenerationEnabled();
     }
 
-    public static void initializeFSR3Static(int renderW, int renderH, int displayW, int displayH) {
+    public static boolean initializeFSR3Static(int renderW, int renderH, int displayW, int displayH) {
         FSR3Manager manager = getInstance();
-        if (manager != null) {
-            manager.initialize(renderW, renderH, displayW, displayH);
-        }
+        return manager != null && manager.initialize(renderW, renderH, displayW, displayH);
     }
 
     public int getRenderWidth() { return renderWidth; }

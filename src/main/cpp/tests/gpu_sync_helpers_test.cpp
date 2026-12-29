@@ -27,6 +27,11 @@ TEST_F(GpuSyncHelpersTest, WaitFencesAllNullParams) {
     EXPECT_EQ(VK_SUCCESS, result);
 }
 
+TEST_F(GpuSyncHelpersTest, QueueIdleWaitRejectsMissingDeviceOrQueue) {
+    EXPECT_EQ(VK_ERROR_INITIALIZATION_FAILED,
+              gpu_sync::WaitQueueIdleWithTimeout(VK_NULL_HANDLE, VK_NULL_HANDLE));
+}
+
 TEST_F(GpuSyncHelpersTest, FenceGuardNullDeviceStaysInvalid) {
     gpu_sync::FenceGuard guard(VK_NULL_HANDLE);
     EXPECT_FALSE(guard.valid());

@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <set>
+#include "fsr4_ml.h"
 
 // ============================================================================
 // Forward declarations -- functions and constants under test
@@ -383,6 +384,27 @@ TEST(FSR4MlErrorToStringTest, UnknownErrorCode) {
     auto unknown = static_cast<fsr4::ml_test::ErrorCode>(-99);
     EXPECT_STREQ(fsr4::ml_test::errorToString(unknown),
                  "FSR4_ERROR_UNKNOWN");
+}
+
+TEST(FSR4MlDispatchContract, CompleteFrameDescriptionFieldsExist) {
+    FSR4DispatchParams params = {};
+    params.motionVectorScaleX = 1280.0f;
+    params.motionVectorScaleY = 720.0f;
+    params.reset = 1;
+    params.cameraNear = 0.05f;
+    params.cameraFar = 1000.0f;
+    params.cameraFovVerticalRadians = 1.0472f;
+    params.cameraPosition[0] = 1.0f;
+    params.cameraUp[1] = 1.0f;
+    params.cameraRight[0] = 1.0f;
+    params.cameraForward[2] = -1.0f;
+    EXPECT_EQ(params.exposureTexture, nullptr);
+    EXPECT_EQ(params.reactiveMaskTexture, nullptr);
+    EXPECT_EQ(params.transparencyMaskTexture, nullptr);
+    EXPECT_EQ(params.commandBuffer, nullptr);
+    EXPECT_FLOAT_EQ(params.motionVectorScaleX, 1280.0f);
+    EXPECT_FLOAT_EQ(params.motionVectorScaleY, 720.0f);
+    EXPECT_EQ(params.reset, 1);
 }
 
 }  // namespace

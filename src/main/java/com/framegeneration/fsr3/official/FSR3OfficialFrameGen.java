@@ -4,9 +4,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import com.framegeneration.config.FSR3Config;
 import com.framegeneration.config.FSR3Constants;
+import com.framegeneration.fsr3.FSR3CameraJitter;
 import com.framegeneration.fsr3.FSR3Logger;
 import com.framegeneration.fsr3.FSR3Native;
-import com.framegeneration.fsr3.backend.VulkanBackend;
 
 /**
  * P1-3: FSR3 Official SDK Optical Flow & Frame Interpolation Integration
@@ -16,9 +16,9 @@ import com.framegeneration.fsr3.backend.VulkanBackend;
  * and AMD AFMF-style frame interpolation.
  *
  * Initialization flow:
- *   1. VulkanBackend.initialize() — get device handles
- *   2. FSR3OfficialFrameGen.initialize() — set Vk state + create OF/FI contexts
- *   3. Per frame: computeOpticalFlow() → dispatchFrameInterpolation()
+ *   1. Initialize the shared Vulkan backend and obtain its device handles
+ *   2. FSR3OfficialFrameGen.initialize() creates the real OF/FI contexts
+ *   3. Per frame: processFrame() records feed → prepare → OF → FI → present-back
  *
  * This replaces the homebrew CPU-based optical flow in FSROpticalFlow.java.
  */
@@ -57,129 +57,21 @@ public class FSR3OfficialFrameGen {
      * @return true if both optical flow and frame interpolation were initialized successfully
      */
     public synchronized boolean initialize(int renderW, int renderH, int displayW, int displayH) {
-        if (initialized) {
-            LOGGER.info("FSR3OfficialFrameGen already initialized");
-            return true;
-        }
-
-        this.renderWidth = renderW;
-        this.renderHeight = renderH;
-        this.displayWidth = displayW;
-        this.displayHeight = displayH;
-
-        LOGGER.info("=== Initializing FSR3 Official SDK Frame Gen ===");
-        LOGGER.info("  Render: {}x{}  Display: {}x{}", renderW, renderH, displayW, displayH);
-
-        // Step 1: Get Vulkan handles from VulkanBackend
-        long vkDevice = VulkanBackend.getDevice();
-        long vkPhysicalDevice = VulkanBackend.getPhysicalDevice();
-        long vkCommandBuffer = VulkanBackend.getCurrentCommandBuffer();
-
-        if (vkDevice == 0 || vkPhysicalDevice == 0) {
-            LOGGER.error("Invalid Vulkan handles: device={}, physDevice={}",
-                vkDevice, vkPhysicalDevice);
+        long[] handles = FSR3Native.getVulkanBackendHandles();
+        if (handles == null || handles.length < 4
+                || handles[0] == 0 || handles[1] == 0 || handles[2] == 0) {
+            LOGGER.error("Cannot initialize official frame generation: backend handles not ready");
             return false;
         }
-
-        // Step 2: Set Vulkan state in JNI (tells fsr3_sdk_official.cpp what device to use)
-        if (!setVulkanState(vkDevice, vkPhysicalDevice, vkCommandBuffer)) {
-            LOGGER.error("Failed to set Vulkan state");
-            return false;
-        }
-
-        // Step 3: Create optical flow context
-        if (!createOpticalFlowContext(renderW, renderH)) {
-            LOGGER.error("Failed to create optical flow context");
-            cleanup();
-            return false;
-        }
-
-        // Step 4: Create frame interpolation context
-        boolean depthInverted = FSR3Config.isDepthInverted();
-        boolean hdrEnabled = false;
-        if (!createFrameInterpolationContext(renderW, renderH, displayW, displayH, depthInverted, hdrEnabled)) {
-            LOGGER.error("Failed to create frame interpolation context");
-            cleanup();
-            return false;
-        }
-
-        initialized = true;
-        LOGGER.info("=== FSR3 Official SDK Frame Gen Ready ===");
-        return true;
-    }
-
-    /**
-     * Set Vulkan device/physical device/command buffer handles in the JNI layer.
-     * This is the entry point for fsr3_sdk_official.cpp to access Minecraft's Vulkan instance.
-     */
-    private boolean setVulkanState(long device, long physicalDevice, long commandBuffer) {
-        try {
-            FSR3Native.nativeOfficialSetVkState(device, physicalDevice, commandBuffer);
-            vkStateSet = true;
-            LOGGER.info("Vulkan state set: device=0x{}, physDevice=0x{}, cmdBuf=0x{}",
-                Long.toHexString(device), Long.toHexString(physicalDevice), Long.toHexString(commandBuffer));
-            return true;
-        } catch (UnsatisfiedLinkError e) {
-            LOGGER.error("nativeOfficialSetVkState not found: {}", e.getMessage());
-            return false;
-        } catch (Exception e) {
-            LOGGER.error("nativeOfficialSetVkState failed: {}", e.getMessage());
-            return false;
-        }
-    }
-
-    /**
-     * Create the FFX SDK optical flow context for GPU-accelerated motion estimation.
-     */
-    private boolean createOpticalFlowContext(int width, int height) {
-        try {
-            boolean success = FSR3Native.nativeOpticalFlowCreate(width, height);
-            if (success) {
-                opticalFlowInitialized = true;
-                LOGGER.info("Optical flow context created: {}x{}", width, height);
-            } else {
-                LOGGER.error("nativeOpticalFlowCreate returned false");
-            }
-            return success;
-        } catch (UnsatisfiedLinkError e) {
-            LOGGER.error("nativeOpticalFlowCreate not found: {}", e.getMessage());
-            return false;
-        } catch (Exception e) {
-            LOGGER.error("nativeOpticalFlowCreate failed: {}", e.getMessage());
-            return false;
-        }
-    }
-
-    /**
-     * Create the FFX SDK frame interpolation context.
-     */
-    private boolean createFrameInterpolationContext(int renderW, int renderH,
-            int displayW, int displayH, boolean depthInverted, boolean hdrEnabled) {
-        try {
-            boolean success = FSR3Native.nativeFrameInterpolationCreate(
-                renderW, renderH, displayW, displayH, depthInverted, hdrEnabled);
-            if (success) {
-                frameInterpolationInitialized = true;
-                LOGGER.info("Frame interpolation context created: render={}x{} display={}x{} depthInverted={} hdr={}",
-                    renderW, renderH, displayW, displayH, depthInverted, hdrEnabled);
-            } else {
-                LOGGER.error("nativeFrameInterpolationCreate returned false");
-            }
-            return success;
-        } catch (UnsatisfiedLinkError e) {
-            LOGGER.error("nativeFrameInterpolationCreate not found: {}", e.getMessage());
-            return false;
-        } catch (Exception e) {
-            LOGGER.error("nativeFrameInterpolationCreate failed: {}", e.getMessage());
-            return false;
-        }
+        return initializeFromHandles(handles[0], handles[1], handles[2], (int) handles[3],
+            renderW, renderH, displayW, displayH);
     }
 
     /**
      * Compute optical flow using the FFX SDK GPU pipeline.
      * Should be called once per frame, BEFORE dispatchFrameInterpolation().
      *
-     * @param colorImage GL texture ID of the current rendered frame (low-res)
+     * @param colorImage manager-owned current-frame VkImageView (display resolution)
      * @param reset true on the first frame or after a scene change
      * @return true if optical flow was computed successfully
      */
@@ -200,14 +92,71 @@ public class FSR3OfficialFrameGen {
     }
 
     /**
+     * Prepare current-frame depth, motion vectors, camera data, and jitter for FFX.
+     * All time values are milliseconds and the vertical FOV is radians.
+     */
+    public boolean prepareFrame(long depthImage, long motionVectorImage,
+            float jitterX, float jitterY, float frameTimeDeltaMs,
+            float cameraNear, float cameraFar, float cameraFovVerticalRadians,
+            FSR3CameraJitter.CameraTransform cameraTransform, long frameId) {
+        if (!initialized || !frameInterpolationInitialized) {
+            return false;
+        }
+        try {
+            return FSR3Native.nativePrepareFrameForInterpolation(
+                depthImage, motionVectorImage, jitterX, jitterY, frameTimeDeltaMs,
+                cameraNear, cameraFar, cameraFovVerticalRadians,
+                cameraTransform.position().x, cameraTransform.position().y, cameraTransform.position().z,
+                cameraTransform.up().x, cameraTransform.up().y, cameraTransform.up().z,
+                cameraTransform.right().x, cameraTransform.right().y, cameraTransform.right().z,
+                cameraTransform.forward().x, cameraTransform.forward().y, cameraTransform.forward().z,
+                frameId);
+        } catch (UnsatisfiedLinkError e) {
+            LOGGER.error("prepareFrame native not found: {}", e.getMessage());
+            return false;
+        } catch (Exception e) {
+            LOGGER.error("prepareFrame failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Executes the complete current-frame chain in one native command buffer.
+     */
+    public boolean processFrame(long sharedOutput, long depthImage, long motionVectorImage,
+            float jitterX, float jitterY, float frameTimeDeltaMs, long frameId, boolean reset,
+            float cameraNear, float cameraFar, float cameraFovVerticalRadians,
+            FSR3CameraJitter.CameraTransform cameraTransform) {
+        if (!initialized || !opticalFlowInitialized || !frameInterpolationInitialized) {
+            return false;
+        }
+        try {
+            return FSR3Native.nativeProcessOfficialFrameInterpolation(
+                sharedOutput, depthImage, motionVectorImage,
+                jitterX, jitterY, frameTimeDeltaMs, frameId, reset,
+                cameraNear, cameraFar, cameraFovVerticalRadians,
+                cameraTransform.position().x, cameraTransform.position().y, cameraTransform.position().z,
+                cameraTransform.up().x, cameraTransform.up().y, cameraTransform.up().z,
+                cameraTransform.right().x, cameraTransform.right().y, cameraTransform.right().z,
+                cameraTransform.forward().x, cameraTransform.forward().y, cameraTransform.forward().z);
+        } catch (UnsatisfiedLinkError e) {
+            LOGGER.error("processFrame native not found: {}", e.getMessage());
+            return false;
+        } catch (Exception e) {
+            LOGGER.error("processFrame failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Dispatch the FFX SDK frame interpolation to generate an interpolated frame.
      * Should be called after computeOpticalFlow().
      *
      * @param commandBuffer Vulkan command buffer handle (0 = use internal)
-     * @param currentBackBuffer GL texture ID of the current back buffer (display-res)
-     * @param hudlessColor GL texture ID of HUD-less frame (optional, can be 0)
-     * @param outputImage GL texture ID for the interpolated output
-     * @param frameTimeDelta Time between frames in seconds
+     * @param currentBackBuffer manager-owned current-frame VkImageView
+     * @param hudlessColor optional HUD-less VkImageView (must be 0 in this pipeline)
+     * @param outputImage manager-owned interpolated-output VkImageView
+     * @param frameTimeDelta Time between frames in milliseconds
      * @param frameId Current frame index
      * @param reset true to reset the interpolation state
      * @return true if frame interpolation was dispatched successfully
@@ -220,24 +169,6 @@ public class FSR3OfficialFrameGen {
         }
 
         try {
-            long dilatedDepth = 0;
-            long dilatedMotion = 0;
-            try {
-                dilatedDepth = FSR3Native.nativeGetDilatedDepthImage();
-                dilatedMotion = FSR3Native.nativeGetDilatedMotionVectorsImage();
-                if (dilatedDepth != 0 || dilatedMotion != 0) {
-                    FSR3Native.nativeSetDilatedResources(dilatedDepth, dilatedMotion);
-                    LOGGER.debug("Dilated resources set: depth=0x{}, motion=0x{}",
-                        Long.toHexString(dilatedDepth), Long.toHexString(dilatedMotion));
-                } else {
-                    LOGGER.debug("No dilated resources available from upscaler — FI will degrade gracefully");
-                }
-            } catch (UnsatisfiedLinkError e) {
-                LOGGER.warn("Dilated resources native not found: {}", e.getMessage());
-            } catch (Exception e) {
-                LOGGER.warn("Could not get dilated resources: {}", e.getMessage());
-            }
-
             return FSR3Native.nativeDispatchFrameInterpolationOfficial(
                 commandBuffer, currentBackBuffer, hudlessColor, outputImage,
                 frameTimeDelta, frameId, reset,
@@ -261,18 +192,21 @@ public class FSR3OfficialFrameGen {
      * @return true if dispatched successfully
      */
     public boolean dispatchFrameInterpolationSimple(long currentBackBuffer, long outputImage, float frameTimeMs) {
+        var snapshot = com.framegeneration.fsr3.FSR3CameraJitter.getCurrentFrameSnapshot();
+        if (snapshot == null || !snapshot.camera().valid()) {
+            return false;
+        }
         return dispatchFrameInterpolation(
             0L, currentBackBuffer, 0L, outputImage,
-            frameTimeMs / 1000.0f,  // convert ms to seconds
-            System.currentTimeMillis() & 0xFFFF,
-            false,
-            0.1f, 1000.0f, 1.0472f); // camera defaults
+            frameTimeMs, snapshot.frameId(), snapshot.reset(),
+            snapshot.camera().nearPlane(), snapshot.camera().farPlane(),
+            snapshot.camera().verticalFovRadians());
     }
 
     /**
      * Get the optical flow vector texture handle produced by computeOpticalFlow().
-     * The output is at half render resolution (renderW/2 x renderH/2).
-     * Format: RG16_SFLOAT (16-bit float per channel).
+     * The output uses ceil(displayWidth/8) x ceil(displayHeight/8).
+     * Format: RG16_SINT (16-bit signed integer per channel).
      *
      * @return Vulkan image handle of the optical flow vector texture, or 0 if not initialized
      */
@@ -293,7 +227,7 @@ public class FSR3OfficialFrameGen {
 
     /**
      * Get the Scene Change Detection texture from optical flow.
-     * Format: R8_UNORM (single byte per pixel).
+     * Format: 3x1 R32_UINT scene-change data.
      *
      * @return Vulkan image handle of the SCD texture, or 0 if not initialized
      */
@@ -360,43 +294,50 @@ public class FSR3OfficialFrameGen {
      * Called during shutdown.
      */
     public synchronized void cleanup() {
+        if (!initialized && !frameInterpolationInitialized && !opticalFlowInitialized) {
+            return;
+        }
         LOGGER.info("Cleaning up FSR3OfficialFrameGen...");
+        Throwable failure = null;
+        boolean fiDestroyed = false;
+        boolean ofDestroyed = false;
 
         try {
-            if (frameInterpolationInitialized) {
-                FSR3Native.nativeFrameInterpolationDestroy();
-                frameInterpolationInitialized = false;
-                LOGGER.info("Frame interpolation context destroyed");
+            fiDestroyed = FSR3Native.nativeFrameInterpolationDestroy();
+            if (!fiDestroyed) {
+                failure = new IllegalStateException("nativeFrameInterpolationDestroy returned false");
             }
-        } catch (UnsatisfiedLinkError e) {
-            LOGGER.error("nativeFrameInterpolationDestroy native not found: {}", e.getMessage());
-        } catch (Exception e) {
-            LOGGER.error("nativeFrameInterpolationDestroy failed: {}", e.getMessage());
+        } catch (Throwable t) {
+            failure = t;
+            LOGGER.error("nativeFrameInterpolationDestroy failed: {}", t.getMessage());
         }
 
         try {
-            if (opticalFlowInitialized) {
-                FSR3Native.nativeOpticalFlowDestroy();
-                opticalFlowInitialized = false;
-                LOGGER.info("Optical flow context destroyed");
+            ofDestroyed = FSR3Native.nativeOpticalFlowDestroy();
+            if (!ofDestroyed && failure == null) {
+                failure = new IllegalStateException("nativeOpticalFlowDestroy returned false");
             }
-        } catch (UnsatisfiedLinkError e) {
-            LOGGER.error("nativeOpticalFlowDestroy native not found: {}", e.getMessage());
-        } catch (Exception e) {
-            LOGGER.error("nativeOpticalFlowDestroy failed: {}", e.getMessage());
+        } catch (Throwable t) {
+            if (failure == null) failure = t;
+            else failure.addSuppressed(t);
+            LOGGER.error("nativeOpticalFlowDestroy failed: {}", t.getMessage());
         }
 
-        vkStateSet = false;
-        initialized = false;
-
-        try {
-            FSR3Native.nativeCleanupOfficialFrameGeneration();
-        } catch (UnsatisfiedLinkError e) {
-            LOGGER.error("nativeCleanupOfficialFrameGeneration not found: {}", e.getMessage());
-        } catch (Exception e) {
-            LOGGER.error("nativeCleanupOfficialFrameGeneration failed: {}", e.getMessage());
+        if (fiDestroyed || ofDestroyed) {
+            try {
+                frameInterpolationInitialized = FSR3Native.nativeIsFrameInterpolationInitialized();
+                opticalFlowInitialized = FSR3Native.nativeIsOpticalFlowInitialized();
+                initialized = frameInterpolationInitialized || opticalFlowInitialized;
+                vkStateSet = initialized;
+            } catch (Throwable t) {
+                if (failure == null) failure = t;
+                else failure.addSuppressed(t);
+            }
         }
 
+        if (failure != null || initialized) {
+            throw new IllegalStateException("FSR3OfficialFrameGen cleanup did not complete", failure);
+        }
         LOGGER.info("FSR3OfficialFrameGen cleanup completed");
     }
 
@@ -448,7 +389,7 @@ public class FSR3OfficialFrameGen {
             boolean success = FSR3Native.nativeInitializeOfficialFrameGeneration(
                 vkDevice, vkPhysicalDevice, vkQueue, queueFamilyIndex,
                 renderW, renderH, displayW, displayH,
-                true, depthInverted, false, false);
+                false, depthInverted, false, false);
             if (!success) {
                 LOGGER.error("nativeInitializeOfficialFrameGeneration returned false");
                 return false;

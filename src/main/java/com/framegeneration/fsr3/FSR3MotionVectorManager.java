@@ -86,10 +86,11 @@ public class FSR3MotionVectorManager {
             return;
         }
 
-        motionVectorWidth = Minecraft.getInstance().getWindow().getWidth();
-        motionVectorHeight = Minecraft.getInstance().getWindow().getHeight();
-
-        createMotionVectorTexture();
+        if (!externalTextureOwned) {
+            motionVectorWidth = Minecraft.getInstance().getWindow().getWidth();
+            motionVectorHeight = Minecraft.getInstance().getWindow().getHeight();
+            createMotionVectorTexture();
+        }
         createMotionVectorFramebuffer();
         initializeMatrices();
         checkComputeShaderSupport();
@@ -633,8 +634,8 @@ public class FSR3MotionVectorManager {
             int jitterLoc = org.lwjgl.opengl.GL43.glGetUniformLocation(computeShaderProgram, "u_JitterOffset");
             float jitterDx, jitterDy;
             synchronized (matrixLock) {
-                jitterDx = currentJitter[0] - previousJitter[0];
-                jitterDy = currentJitter[1] - previousJitter[1];
+                jitterDx = (currentJitter[0] - previousJitter[0]) / Math.max(1, motionVectorWidth);
+                jitterDy = (currentJitter[1] - previousJitter[1]) / Math.max(1, motionVectorHeight);
             }
             org.lwjgl.opengl.GL43.glUniform2f(jitterLoc, jitterDx, jitterDy);
 
@@ -657,7 +658,12 @@ public class FSR3MotionVectorManager {
             int groupsX = (motionVectorWidth + FSR3Constants.COMPUTE_SHADER_WORK_GROUP_SIZE - 1) / FSR3Constants.COMPUTE_SHADER_WORK_GROUP_SIZE;
             int groupsY = (motionVectorHeight + FSR3Constants.COMPUTE_SHADER_WORK_GROUP_SIZE - 1) / FSR3Constants.COMPUTE_SHADER_WORK_GROUP_SIZE;
 
-            org.lwjgl.opengl.GL43.glBindImageTexture(0, motionVectorTextureId, 0, false, 0, org.lwjgl.opengl.GL43.GL_WRITE_ONLY, org.lwjgl.opengl.GL30.GL_RGBA16F);
+            org.lwjgl.opengl.GL43.glBindImageTexture(0, motionVectorTextureId, 0, false, 0, org.lwjgl.opengl.GL43.GL_WRITE_ONLY, org.lwjgl.opengl.GL30.GL_RG16F);
+            int imageBindingError = org.lwjgl.opengl.GL11.glGetError();
+            if (imageBindingError != org.lwjgl.opengl.GL11.GL_NO_ERROR) {
+                throw new IllegalStateException(String.format(
+                    "glBindImageTexture(RG16F) failed with GL error 0x%X", imageBindingError));
+            }
 
             if (depthTextureId > 0) {
                 org.lwjgl.opengl.GL43.glActiveTexture(org.lwjgl.opengl.GL33.GL_TEXTURE0 + 1);

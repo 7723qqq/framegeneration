@@ -57,7 +57,8 @@
 #include <FidelityFX/host/ffx_fsr3.h>
 
 #include "zerocopy_runtime_verifier.h"
-#include "zerocopy_degradation_manager.h"
+#include "gpu_sync_helpers.h"
+#include "in_flight_command_tracker.h"
 
 #ifndef ZEROCOPY_LOG_INFO
 #define ZEROCOPY_LOG_INFO(fmt, ...) printf("[ZeroCopy] " fmt "\n", ##__VA_ARGS__)
@@ -149,11 +150,27 @@ public:
     FSRCommandPool& operator=(const FSRCommandPool&) = delete;
     bool Initialize(VkDevice dev, uint32_t queueFamilyIndex);
     VkCommandBuffer Acquire();
+    VkResult Submit(
+        VkQueue queue,
+        VkCommandBuffer cmd,
+        const VkSubmitInfo& submitInfo,
+        VkFence* submittedFence = nullptr
+    );
+    VkResult ReclaimCompleted();
+    VkResult WaitForInflight(uint64_t timeoutNs = gpu_sync::kDefaultFenceTimeoutNs);
     void Release(VkCommandBuffer cmd);
     void Reset();
-    void Cleanup();
+    bool Cleanup();
     bool IsInitialized() const { return pool != VK_NULL_HANDLE; }
     size_t GetAvailableCount() const { return availableBuffers.size(); }
+    size_t GetInFlightCount() const { return inFlightBuffers.Count(); }
+
+private:
+    VkResult ReclaimCompletedLocked();
+    void ReleaseLocked(VkCommandBuffer cmd);
+
+    InFlightCommandTracker inFlightBuffers;
+    std::vector<VkFence> waitFences;
 };
 
 FSRCommandPool& GetFSRCommandPool();
@@ -306,8 +323,6 @@ void UpdateSemaphoreValue(uint64_t newValue);
 
 uint64_t GetSemaphoreValue();
 
-uint64_t IncrementSemaphoreValue();
-
 uint64_t PeekNextSemaphoreValue();
 
 FfxResource& GetInputFsrResource();
@@ -325,8 +340,20 @@ bool InitializeGLSemaphoreExtensions();
 bool InitializeVulkanSemaphoreExtensions(VkDevice device);
 
 bool GLSignalSemaphore(GLuint semaphore, GLuint64 signalValue, GLuint texture, GLenum layout);
+bool GLSignalSemaphoreWithMasks(
+    GLuint semaphore,
+    GLuint64 signalValue,
+    GLuint inputTexture,
+    GLuint reactiveTexture,
+    GLuint transparencyTexture);
 
 bool GLWaitSemaphore(GLuint semaphore, GLuint64 waitValue, GLuint texture, GLenum layout);
+bool GLWaitSemaphoreWithMasks(
+    GLuint semaphore,
+    GLuint64 waitValue,
+    GLuint outputTexture,
+    GLuint reactiveTexture,
+    GLuint transparencyTexture);
 
 bool VulkanSubmitWithTimelineSemaphore(
     VkDevice device,
@@ -334,8 +361,7 @@ bool VulkanSubmitWithTimelineSemaphore(
     VkCommandBuffer commandBuffer,
     VkSemaphore timelineSemaphore,
     uint64_t waitValue,
-    uint64_t signalValue,
-    VkFence fence
+    uint64_t signalValue
 );
 
 bool GetVulkanSemaphoreValue(VkDevice device, VkSemaphore semaphore, uint64_t* outValue);
@@ -472,11 +498,19 @@ bool ExecuteZeroCopyFSRPipeline(
     bool reset
 );
 
-// Extended pipeline: binds shared depth/motion-vector images into the FSR3
-// dispatch (previously dropped) and honors external GL<->VK semaphores.
-// depthVkImage/motionVkImage may be VK_NULL_HANDLE to skip binding.
-// cameraNear/cameraFar <= 0 fall back to g_cameraNear/g_cameraFar globals.
+struct FSR4ZeroCopyDispatch {
+    uint32_t frameIndex = 0;
+    float preExposure = 1.0f;
+    float motionVectorScaleX = 0.0f;
+    float motionVectorScaleY = 0.0f;
+};
+
+// Extended pipeline: binds shared depth/motion/mask images into FSR3 dispatch
+// and honors external GL<->VK semaphores. Mask GL textures participate in the
+// same GL signal as color. Camera FOV is vertical radians; no global FOV default.
 // externalWait/SignalSemaphore are binary VkSemaphores (VK_NULL_HANDLE = none).
+// A non-null fsr4Dispatch selects the integrated FSR4 context in the same
+// command buffer instead of the FSR3 upscaler context.
 bool ExecuteZeroCopyFSRPipelineEx(
     GLuint inputGlTexture,
     GLuint outputGlTexture,
@@ -493,10 +527,16 @@ bool ExecuteZeroCopyFSRPipelineEx(
     bool reset,
     VkImage depthVkImage,
     VkImage motionVkImage,
+    VkImage reactiveVkImage,
+    VkImage transparencyVkImage,
+    GLuint reactiveGlTexture,
+    GLuint transparencyGlTexture,
     float cameraNear,
     float cameraFar,
+    float cameraFovVerticalRadians,
     VkSemaphore externalWaitSemaphore,
-    VkSemaphore externalSignalSemaphore
+    VkSemaphore externalSignalSemaphore,
+    const FSR4ZeroCopyDispatch* fsr4Dispatch = nullptr
 );
 
 void TransitionImageLayout(
@@ -638,7 +678,6 @@ ZeroFrameSyncManager& GetZeroFrameSyncManager();
 
 // --- Verification utilities (declarations only; implementations in .cpp) ---
 // RuntimeVerifier class is now in zerocopy_runtime_verifier.h.
-// SmartDegradationManager class is now in zerocopy_degradation_manager.h.
 // These utility functions depend on ZeroCopyResources and are declared here.
 
 void InitializeStandardCheckpoints();

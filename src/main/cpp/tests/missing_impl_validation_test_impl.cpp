@@ -2,7 +2,7 @@
 // Lightweight standalone reimplementation of resolution validation and
 // scaling ratio functions for testing. Pure logic: no Vulkan, no GL,
 // no JNI runtime deps.
-// Must be kept in sync with the production functions in fsr_missing_impl.cpp.
+// Standalone validation boundaries used only by this pure-logic test suite.
 
 #include <cstdint>
 #include <algorithm>

@@ -6,34 +6,53 @@
 JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_generateMotionVectors__II_3FI_3J(
     JNIEnv* env, jclass clazz, jint width, jint height, jfloatArray vertices, jint vertexCount, jlongArray outTexture) {
     FSR_JNI_ENV_CHECK(env, JNI_FALSE);
-    
+
     std::lock_guard<std::mutex> lock(getFsrJniMutex());
-    
+
     if (width <= 0 || height <= 0) {
         LOGE("[generateMotionVectors] Invalid dimensions: %dx%d", width, height);
         return JNI_FALSE;
     }
-    
     if (vertexCount <= 0 || vertices == nullptr) {
         LOGE("[generateMotionVectors] Invalid vertex data");
         return JNI_FALSE;
     }
-    
-    if (fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice() == VK_NULL_HANDLE) {
+    if (outTexture == nullptr ||
+        !fsr3::jni::HasRequiredArrayLength(env->GetArrayLength(outTexture), 2)) {
+        LOGE("[generateMotionVectors] outTexture must contain at least two elements");
+        return JNI_FALSE;
+    }
+
+    VkDevice device = fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice();
+    if (device == VK_NULL_HANDLE) {
         LOGE("[generateMotionVectors] Vulkan device not initialized");
         return JNI_FALSE;
     }
-    
+
     jfloat* vertexData = env->GetFloatArrayElements(vertices, nullptr);
     if (!vertexData) {
         LOGE("[generateMotionVectors] Failed to get vertex data");
         return JNI_FALSE;
     }
-    
+    auto releaseVertices = fsr3::util::MakeScopeGuard([&]() {
+        env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
+    });
+
     VkImage motionImage = VK_NULL_HANDLE;
     VkDeviceMemory motionMemory = VK_NULL_HANDLE;
     VkImageView motionView = VK_NULL_HANDLE;
-    
+    auto releaseMotionResources = fsr3::util::MakeScopeGuard([&]() {
+        if (motionView != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, motionView, nullptr);
+        }
+        if (motionImage != VK_NULL_HANDLE) {
+            vkDestroyImage(device, motionImage, nullptr);
+        }
+        if (motionMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(device, motionMemory, nullptr);
+        }
+    });
+
     VkImageCreateInfo imageInfo = {};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -48,58 +67,50 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_generateMoti
     imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    
-    VkResult result = vkCreateImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), &imageInfo, nullptr, &motionImage);
+
+    VkResult result = vkCreateImage(device, &imageInfo, nullptr, &motionImage);
     if (result != VK_SUCCESS) {
         LOGE("[generateMotionVectors] vkCreateImage failed: %d", result);
-        env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
         return JNI_FALSE;
     }
-    
+
     VkMemoryRequirements memReqs;
-    vkGetImageMemoryRequirements(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, &memReqs);
-    
+    vkGetImageMemoryRequirements(device, motionImage, &memReqs);
+
     VkPhysicalDeviceMemoryProperties memProps;
     vkGetPhysicalDeviceMemoryProperties(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getPhysicalDevice(), &memProps);
-    
+
     uint32_t memoryTypeIndex = UINT32_MAX;
     for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
-        if ((memReqs.memoryTypeBits & (1 << i)) && 
+        if ((memReqs.memoryTypeBits & (1 << i)) &&
             (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
             memoryTypeIndex = i;
             break;
         }
     }
-    
+
     if (memoryTypeIndex == UINT32_MAX) {
         LOGE("[generateMotionVectors] Failed to find suitable memory type");
-        vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, nullptr);
-        env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
         return JNI_FALSE;
     }
-    
+
     VkMemoryAllocateInfo allocInfo = {};
     allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocInfo.allocationSize = memReqs.size;
     allocInfo.memoryTypeIndex = memoryTypeIndex;
-    
-    result = vkAllocateMemory(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), &allocInfo, nullptr, &motionMemory);
+
+    result = vkAllocateMemory(device, &allocInfo, nullptr, &motionMemory);
     if (result != VK_SUCCESS) {
         LOGE("[generateMotionVectors] vkAllocateMemory failed: %d", result);
-        vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, nullptr);
-        env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
         return JNI_FALSE;
     }
-    
-    result = vkBindImageMemory(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, motionMemory, 0);
+
+    result = vkBindImageMemory(device, motionImage, motionMemory, 0);
     if (result != VK_SUCCESS) {
         LOGE("[generateMotionVectors] vkBindImageMemory failed: %d", result);
-        vkFreeMemory(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionMemory, nullptr);
-        vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, nullptr);
-        env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
         return JNI_FALSE;
     }
-    
+
     VkImageViewCreateInfo viewInfo = {};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = motionImage;
@@ -110,42 +121,26 @@ JNIEXPORT jboolean JNICALL Java_com_framegeneration_fsr3_FSR3Native_generateMoti
     viewInfo.subresourceRange.levelCount = 1;
     viewInfo.subresourceRange.baseArrayLayer = 0;
     viewInfo.subresourceRange.layerCount = 1;
-    
-    result = vkCreateImageView(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), &viewInfo, nullptr, &motionView);
+
+    result = vkCreateImageView(device, &viewInfo, nullptr, &motionView);
     if (result != VK_SUCCESS) {
         LOGE("[generateMotionVectors] vkCreateImageView failed: %d", result);
-        vkFreeMemory(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionMemory, nullptr);
-        vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, nullptr);
-        env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
         return JNI_FALSE;
     }
-    
-    if (outTexture != nullptr) {
-        // Validate array bounds before writing
-        jsize arrLen = env->GetArrayLength(outTexture);
-        if (arrLen < 2) {
-            LOGE("[generateMotionVectors] outTexture array too small: %d < 2", arrLen);
-            vkDestroyImageView(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionView, nullptr);
-            vkFreeMemory(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionMemory, nullptr);
-            vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), motionImage, nullptr);
-            env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
-            return JNI_FALSE;
-        }
-        jlong textureHandles[2] = {
-            reinterpret_cast<jlong>(motionImage),
-            reinterpret_cast<jlong>(motionView)
-        };
-        env->SetLongArrayRegion(outTexture, 0, 2, textureHandles);
-        FSR_JNI_CHECK_EXCEPTION(env, JNI_FALSE);
-    }
-    
-    env->ReleaseFloatArrayElements(vertices, vertexData, JNI_ABORT);
-    
+
+    jlong textureHandles[2] = {
+        reinterpret_cast<jlong>(motionImage),
+        reinterpret_cast<jlong>(motionView)
+    };
+    env->SetLongArrayRegion(outTexture, 0, 2, textureHandles);
+    FSR_JNI_CHECK_EXCEPTION(env, JNI_FALSE);
+
+    releaseMotionResources.Dismiss();
     LOGI("[generateMotionVectors] Motion vector texture created: %dx%d, image=0x%llX, view=0x%llX",
-         width, height, 
+         width, height,
          reinterpret_cast<unsigned long long>(motionImage),
          reinterpret_cast<unsigned long long>(motionView));
-    
+
     return JNI_TRUE;
 }
 

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <thread>
 #include <vector>
+#include <array>
 #include "fsr3_globals.h"
 
 namespace {
@@ -318,6 +319,46 @@ TEST_F(FSR3GlobalsTest, AtomicRenderScale) {
 
     SetRenderScale(0.58f);
     EXPECT_FLOAT_EQ(GetRenderScale(), 0.58f);
+}
+
+TEST_F(FSR3GlobalsTest, CurrentMVPPairRejectsShortInputWithoutPartialUpdate) {
+    std::array<float, 16> originalView{};
+    std::array<float, 16> originalProj{};
+    originalView.fill(1.0f);
+    originalProj.fill(2.0f);
+    ASSERT_TRUE(SetCurrentMVPMatrices(
+        originalView.data(), originalProj.data(), originalView.size(), originalProj.size()));
+
+    std::array<float, 16> replacement{};
+    replacement.fill(9.0f);
+    EXPECT_FALSE(SetCurrentMVPMatrices(replacement.data(), replacement.data(), 15, 16));
+
+    std::array<float, 16> actualView{};
+    std::array<float, 16> actualProj{};
+    GetCurrentViewMatrix(actualView.data());
+    GetCurrentProjMatrix(actualProj.data());
+    EXPECT_EQ(actualView, originalView);
+    EXPECT_EQ(actualProj, originalProj);
+}
+
+TEST_F(FSR3GlobalsTest, PreviousMVPPairRejectsNullInputWithoutPartialUpdate) {
+    std::array<float, 16> originalView{};
+    std::array<float, 16> originalProj{};
+    originalView.fill(3.0f);
+    originalProj.fill(4.0f);
+    ASSERT_TRUE(SetPreviousMVPMatrices(
+        originalView.data(), originalProj.data(), originalView.size(), originalProj.size()));
+
+    std::array<float, 16> replacement{};
+    replacement.fill(8.0f);
+    EXPECT_FALSE(SetPreviousMVPMatrices(nullptr, replacement.data(), 16, 16));
+
+    std::array<float, 16> actualView{};
+    std::array<float, 16> actualProj{};
+    GetPreviousViewMatrix(actualView.data());
+    GetPreviousProjMatrix(actualProj.data());
+    EXPECT_EQ(actualView, originalView);
+    EXPECT_EQ(actualProj, originalProj);
 }
 
 }

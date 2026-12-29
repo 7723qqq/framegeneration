@@ -53,7 +53,11 @@ public class SyncManager {
         }
 
         try {
-            FSR3Native.recreateSwapChain(width, height);
+            boolean recreated = FSR3Native.recreateSwapChainWithResult(width, height);
+            if (!recreated) {
+                FSR3Logger.error("[SyncManager] Swap chain recreate failed: {}x{}", width, height);
+                return;
+            }
             swapChainWidth = width;
             swapChainHeight = height;
             FSR3Logger.info("[SyncManager] Swap chain recreated: {}x{}", width, height);
@@ -120,23 +124,27 @@ public class SyncManager {
         }
     }
 
-    public static void signalTimelineSemaphore(long semaphore, long value) {
+    public static boolean signalTimelineSemaphore(long semaphore, long value) {
         try {
-            FSR3Native.nativeSignalVulkanTimelineSemaphore(semaphore, value);
+            return FSR3Native.nativeSignalVulkanTimelineSemaphore(semaphore, value);
         } catch (UnsatisfiedLinkError e) {
             FSR3Logger.error("[SyncManager] nativeSignalVulkanTimelineSemaphore native not found: {}", e.getMessage());
+            return false;
         } catch (Exception e) {
             FSR3Logger.error("[SyncManager] Exception signaling timeline semaphore", e);
+            return false;
         }
     }
 
-    public static void waitTimelineSemaphore(long semaphore, long value, long timeoutNanos) {
+    public static boolean waitTimelineSemaphore(long semaphore, long value, long timeoutNanos) {
         try {
-            FSR3Native.nativeWaitVulkanTimelineSemaphore(semaphore, value, timeoutNanos);
+            return FSR3Native.nativeWaitVulkanTimelineSemaphore(semaphore, value, timeoutNanos);
         } catch (UnsatisfiedLinkError e) {
             FSR3Logger.error("[SyncManager] nativeWaitVulkanTimelineSemaphore native not found: {}", e.getMessage());
+            return false;
         } catch (Exception e) {
             FSR3Logger.error("[SyncManager] Exception waiting for timeline semaphore", e);
+            return false;
         }
     }
 
@@ -182,18 +190,6 @@ public class SyncManager {
             return false;
         } catch (Exception e) {
             FSR3Logger.error("[SyncManager] Exception importing GL semaphore", e);
-            return false;
-        }
-    }
-
-    public static boolean exportGLSemaphore(int glSemaphore) {
-        try {
-            return FSR3Native.nativeExportGLSemaphore(glSemaphore);
-        } catch (UnsatisfiedLinkError e) {
-            FSR3Logger.error("[SyncManager] nativeExportGLSemaphore native not found: {}", e.getMessage());
-            return false;
-        } catch (Exception e) {
-            FSR3Logger.error("[SyncManager] Exception exporting GL semaphore", e);
             return false;
         }
     }

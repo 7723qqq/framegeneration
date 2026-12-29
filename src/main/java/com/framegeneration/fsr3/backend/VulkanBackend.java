@@ -135,6 +135,11 @@ public class VulkanBackend {
             FSR3Logger.info("[VulkanBackend] Cleanup complete for device: {}", device);
         } catch (Exception e) {
             FSR3Logger.error("[VulkanBackend] Cleanup failed", e);
+        } finally {
+            initialized.set(false);
+            vkDevice = 0;
+            vkPhysicalDevice = 0;
+            vkInstance = 0;
         }
     }
 

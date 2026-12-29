@@ -23,15 +23,6 @@ static inline bool IsNormalFloat(float f) {
     return std::isnormal(f);
 }
 
-FSR_UNUSED_FUNCTION float CalculateAspectRatio(uint32_t width, uint32_t height) {
-    if (height == 0) return 1.0f;
-    return static_cast<float>(width) / static_cast<float>(height);
-}
-
-FSR_UNUSED_FUNCTION bool IsPowerOfTwo(uint32_t value) {
-    return value > 0 && (value & (value - 1)) == 0;
-}
-
 FSR2ValidationResult FSR2_ValidateDispatchParams(
     const FSR3DispatchParams* params,
     uint32_t validationFlags
@@ -241,9 +232,6 @@ FSR2ValidationResult FSR2_ValidateDepthBuffer(
     int infCount = 0;
     int outOfRangeCount = 0;
 
-    float expectedMin = inverted ? 0.0f : 1.0f;
-    float expectedMax = inverted ? 1.0f : 0.0f;
-
     for (uint32_t i = 0; i < pixelCount; i++) {
         float depth = depthBuffer[i];
 
@@ -395,8 +383,6 @@ FSR2ValidationResult FSR2_ValidateHDR(
             overbrightCount++;
         }
     }
-
-    float avgLuminance = sumLuminance / pixelCount;
 
     if (maxLuminance > 100.0f) {
         if (outIsPQ) *outIsPQ = true;

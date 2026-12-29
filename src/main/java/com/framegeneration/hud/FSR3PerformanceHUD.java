@@ -8,6 +8,7 @@ import com.framegeneration.config.FSR3Constants;
 import com.framegeneration.fsr3.FSR3Manager;
 import com.framegeneration.fsr3.FSR3Native;
 import com.framegeneration.fsr3.FSR3Upscaler;
+import com.framegeneration.fsr3.backend.VulkanBackend;
 import com.framegeneration.fsr3.performance.CounterInfo;
 import com.framegeneration.fsr3.performance.CounterResult;
 import com.framegeneration.fsr3.performance.FrameMetrics;
@@ -104,35 +105,63 @@ public class FSR3PerformanceHUD {
     }
 
     private void initializeGPUPerfAPI() {
+        if (gpuPerfInitialized) {
+            return;
+        }
+        if (!VulkanBackend.isInitialized()) {
+            LOGGER.warn("GPUPerfAPI initialization skipped: Vulkan is not initialized");
+            return;
+        }
+
+        long vkInstance = VulkanBackend.getInstance();
+        long vkPhysicalDevice = VulkanBackend.getPhysicalDevice();
+        long vkDevice = VulkanBackend.getDevice();
+        if (vkInstance == 0 || vkPhysicalDevice == 0 || vkDevice == 0) {
+            LOGGER.error("GPUPerfAPI initialization failed: incomplete Vulkan handles");
+            return;
+        }
+
         try {
-            if (nativeIsSupported()) {
-                long vkInstance = 0;
-                long vkPhysicalDevice = 0;
-                long vkDevice = 0;
+            if (nativeInitialize(vkInstance, vkPhysicalDevice, vkDevice)) {
+                gpuPerfInitialized = true;
+                deviceName = nativeGetDeviceName();
+                LOGGER.info("GPUPerfAPI initialized: {}", deviceName);
 
-                if (nativeInitialize(vkInstance, vkPhysicalDevice, vkDevice)) {
-                    gpuPerfInitialized = true;
-                    deviceName = nativeGetDeviceName();
-                    LOGGER.info("GPUPerfAPI initialized: {}", deviceName);
-
-                    CounterInfo[] counters = nativeGetAvailableCounters();
-                    if (counters != null && counters.length > 0) {
-                        LOGGER.info("Available counters: {}", counters.length);
-                        nativeEnableCounter("GPU Time");
-                        nativeEnableCounter("VALU Util %");
-                        nativeEnableCounter("L2 Cache Hit Rate");
-                    }
-                } else {
-                    String error = nativeGetLastError();
-                    LOGGER.error("GPUPerfAPI initialization failed: {}", error);
+                CounterInfo[] counters = nativeGetAvailableCounters();
+                if (counters != null && counters.length > 0) {
+                    LOGGER.info("Available counters: {}", counters.length);
+                    nativeEnableCounter("GPU Time");
+                    nativeEnableCounter("VALU Util %");
+                    nativeEnableCounter("L2 Cache Hit Rate");
                 }
             } else {
-                LOGGER.warn("GPUPerfAPI not supported on this hardware");
+                LOGGER.error("GPUPerfAPI initialization failed: {}", nativeGetLastError());
             }
         } catch (UnsatisfiedLinkError e) {
             LOGGER.error("Native library not loaded: {}", e.getMessage());
         } catch (Exception e) {
             LOGGER.error("GPUPerfAPI initialization error: {}", e.getMessage());
+        }
+    }
+
+    public static void shutdownInstance() {
+        FSR3PerformanceHUD current = instance;
+        if (current != null) {
+            current.shutdown();
+        }
+    }
+
+    public void shutdown() {
+        if (!gpuPerfInitialized) {
+            return;
+        }
+        try {
+            nativeShutdown();
+        } catch (UnsatisfiedLinkError e) {
+            LOGGER.warn("GPUPerfAPI shutdown failed: {}", e.getMessage());
+        } finally {
+            gpuPerfInitialized = false;
+            lastFrameMetrics = null;
         }
     }
 

@@ -148,7 +148,7 @@ JNIEXPORT void JNICALL Java_com_framegeneration_fsr3_FSR3Native_nativeCleanupRea
 
     if (g_reactiveMaskTexture.load() != 0) {
         if (fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice() != VK_NULL_HANDLE) {
-            VkImage image = reinterpret_cast<VkImage>(g_reactiveMaskTexture.load());
+            VkImage image = reinterpret_cast<VkImage>(static_cast<uintptr_t>(g_reactiveMaskTexture.load()));
             vkDestroyImage(fsr3::FSR3ContextManager::getInstance().getVulkanDeviceManager().getDevice(), image, nullptr);
         }
         g_reactiveMaskTexture.store(0);

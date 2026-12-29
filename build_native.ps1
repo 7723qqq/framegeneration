@@ -35,12 +35,7 @@ if (-not (Get-Command 'Get-WindowsSdkVersion' -ErrorAction SilentlyContinue)) {
 
 $cppDir = Join-Path $projectRoot "src\main\cpp"
 $buildDir = Join-Path $cppDir "build"
-$outputDir = Join-Path $projectRoot "src\main\resources\native\windows"
-
-# Create output directory
-if (!(Test-Path $outputDir)) {
-    New-Item -ItemType Directory -Path $outputDir | Out-Null
-}
+$outputDir = Join-Path $cppDir "dist_native"
 
 # Check Visual Studio
 $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -54,8 +49,18 @@ if ([string]::IsNullOrEmpty($vsPath)) {
     Write-Host "Error: Visual Studio installation not found" -ForegroundColor Red
     exit 1
 }
+$vsInstallationVersion = & $vsWhere -latest -requires Microsoft.Component.MSBuild -property installationVersion
+$vsMajor = [int](($vsInstallationVersion -split '\.')[0])
+$cmakeGenerator = switch ($vsMajor) {
+    17 { "Visual Studio 17 2022" }
+    18 { "Visual Studio 18 2026" }
+    default {
+        Write-Host "Error: unsupported Visual Studio version $vsInstallationVersion" -ForegroundColor Red
+        exit 1
+    }
+}
 
-Write-Host "Found Visual Studio at: $vsPath" -ForegroundColor Cyan
+Write-Host "Found Visual Studio at: $vsPath ($cmakeGenerator)" -ForegroundColor Cyan
 
 # Setup VC environment variables
 $vcVarsAll = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
@@ -118,7 +123,7 @@ Write-Host "Configuring CMake..." -ForegroundColor Yellow
 Set-Location $cppDir
 
 & $cmakeExe -B $buildDir `
-    -G "Visual Studio 17 2022" `
+    -G $cmakeGenerator `
     -A x64 `
     -DCMAKE_BUILD_TYPE=Release `
     -DCMAKE_SYSTEM_VERSION=$WindowsSdkVersion
@@ -225,9 +230,8 @@ if ($jniFailed) {
 
 Write-Host ""
 
-# Copy DLL to output directory
+# Verify the CMake output consumed by Gradle's native runtime staging task.
 $dllSource = Join-Path $outputDir "fsr_native.dll"
-$dllDest = Join-Path $outputDir "fsr_native.dll"
 
 if (Test-Path $dllSource) {
     Write-Host "Successfully built: $dllSource" -ForegroundColor Green

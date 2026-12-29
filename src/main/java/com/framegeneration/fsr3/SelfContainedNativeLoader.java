@@ -43,6 +43,12 @@ public class SelfContainedNativeLoader {
             return true;
         }
 
+        if (Boolean.getBoolean("framegeneration.native.disable")) {
+            failureReason = "Native library loading is disabled by framegeneration.native.disable";
+            LOGGER.info("{}", failureReason);
+            return false;
+        }
+
         LOAD_LOCK.lock();
         try {
             if (nativeLoaded) {
@@ -130,7 +136,7 @@ public class SelfContainedNativeLoader {
                     }
                     LOGGER.info("SHA-256 hash validated for {}", libName);
                 } else {
-                    LOGGER.warn("SHA-256 validation skipped for {} (hash not yet configured, run compute_hashes.ps1)", libName);
+                    LOGGER.warn("SHA-256 validation skipped for {} (no build-generated hash for this platform)", libName);
                 }
             }
 
