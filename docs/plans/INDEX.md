@@ -1,6 +1,7 @@
 # docs/plans/ — 规划文档索引
 
 **整理日期**: 2026-06-11
+**最后更新**: 2026-12-29（更正重构状态：P0–P11 已完成；补充 B 系列说明）
 
 ---
 
@@ -30,10 +31,11 @@
 
 ## 🔗 关键里程碑
 
-- **重构计划** (P0–P11) 状态: ⏸️ 全部未启动, 等待 P0 紧急性能修复先行
+- **重构计划** (P0–P11): ✅ 已于 2026-06-04 完成闭环，见 [reports/completion-reports/20260604-refactoring-complete.md](../reports/completion-reports/20260604-refactoring-complete.md)（此索引 2026-06-11 时残留的"全部未启动"表述已过期，2026-12-29 更正）
+- **后续 B 系列批次** (B1–B8b-2): ✅ 2026-11-04 工作区完成，2026-12-29 提交 `abb291e` 并推送；详见 [overview/development-history.md](../overview/development-history.md) 与 [src/main/cpp/NATIVE_STATUS.md](../../src/main/cpp/NATIVE_STATUS.md)
 - **技术债务** (Round 9): ✅ 大部分 P0/P1 已解决
-- **技术债务** (Round 10): 🔄 进行中, 截止 2026-06-09
-- **技术债务** (Round 11+): ⏸️ 规划中, 截止 2026-08-30
+- **技术债务** (Round 10): 文档记录截止 2026-06-09（历史状态，追踪器未再更新）
+- **技术债务** (Round 11+): 文档记录截止 2026-08-30（规划状态；当前遗留见 AGENTS.md 技术债与 NATIVE_STATUS.md）
 
 ---
 

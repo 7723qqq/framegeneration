@@ -21,7 +21,7 @@
 
 | 文件 | 范围 | 日期 |
 |------|------|------|
-| `CODE_REPORT_REPORT_20260530.md` | 首次全量代码审查 | 2026-05-30 |
+| `CODE_REVIEW_REPORT_20260530.md` | 首次全量代码审查 | 2026-05-30 |
 | `CODE_REVIEW_REPORT_20260530_DEEP.md` | 深度代码审查 (LLM-augmented) | 2026-05-30 |
 | `CODE_REVIEW_REPORT_20260604.md` | 重构后代码审查 | 2026-06-04 |
 | `CODE_REVIEW_FULL_20260604.md` | 全量 + 多维 (质量/性能/安全/可维护性) | 2026-06-04 |
